@@ -13,6 +13,8 @@ fn get_i16(at: u64) -> i16 needs { std.Unsafe } { std.ffi.Ptr<i16>.from_raw(at).
 
 fn get_u8(at: u64) -> u8 needs { std.Unsafe } { std.ffi.Ptr<u8>.from_raw(at).read() }
 
+fn get_f32(at: u64) -> f32 needs { std.Unsafe } { std.ffi.Ptr<f32>.from_raw(at).read() }
+
 fn get_f64(at: u64) -> f64 needs { std.Unsafe } { std.ffi.Ptr<f64>.from_raw(at).read() }
 
 fn set_u64(at: u64, value: u64) needs { std.Unsafe } { std.ffi.MutPtr<u64>.from_raw(at).write(value) }

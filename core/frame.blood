@@ -1,0 +1,227 @@
+/// Turning the scene into what to draw, and handing the result to the screen.
+namespace acheron
+
+/// Where a walk of the scene is.
+@derive(Copy)
+struct Walk {
+    server: u64
+    output: u64
+    /// The screen's corner in the layout, and pixels to a layout unit.
+    left: i32
+    top: i32
+    scale: f32
+}
+
+/// A surface's image is a buffer of the client's own, which it may still be drawing: wait for
+/// it, and answer true.
+fn wait_for_client(server: u64, surface: u64) -> bool needs { Libc, Wlr, std.Unsafe } {
+    let holder = get_u64(surface + SURFACE_BUFFER)
+    if holder == 0 { return false }
+    let source = get_u64(holder + CLIENT_BUFFER_SOURCE)
+    if source == 0 { return false }
+    let attribs = server + S_DMABUF
+    if !Wlr.buffer_get_dmabuf(source, attribs) { return false }
+    // struct pollfd: a descriptor, the events asked for, and those found.
+    let poll = server + S_SCRATCH + 48
+    for i in 0..get_i32(attribs + DMABUF_PLANES).to_u32().to_u64() {
+        set_i32(poll, get_i32(attribs + DMABUF_FD + i * 4))
+        // POLLIN
+        set_u32(poll + 4, 1)
+        let _ = Libc.poll(poll, 1, 100)
+    }
+    true
+}
+
+fn add_picture(w: Walk, node: u64, x: f32, y: f32, round: Round, mut draws: Vec<Draw>) needs { Libc, Wlr, std.Unsafe } {
+    let buffer = Wlr.scene_buffer_from_node(node)
+    let surface_node = Wlr.scene_surface_from_buffer(buffer)
+    let texture: u64 = 0
+    let surface: u64 = 0
+    let foreign = false
+    if surface_node != 0 {
+        surface = get_u64(surface_node + SCENE_SURFACE_SURFACE)
+        texture = Wlr.surface_get_texture(surface)
+    } else if get_u64(buffer + SCENE_BUFFER_BUFFER) != 0 {
+        texture = Wlr.texture_from_buffer(get_u64(w.server + S_RENDERER), get_u64(buffer + SCENE_BUFFER_BUFFER))
+    }
+    if texture == 0 { return }
+    if surface != 0 {
+        foreign = wait_for_client(w.server, surface)
+        // Clients pace themselves by being told when their frames are shown.
+        Wlr.presentation_textured(surface, w.output)
+    }
+    let (tw, th) = (get_u32(texture + TEXTURE_WIDTH).to_f32(), get_u32(texture + TEXTURE_HEIGHT).to_f32())
+    let dw = get_i32(buffer + SCENE_BUFFER_DST_WIDTH)
+    let dh = get_i32(buffer + SCENE_BUFFER_DST_HEIGHT)
+    let width = if dw > 0 { dw.to_f32() } else { tw }
+    let height = if dh > 0 { dh.to_f32() } else { th }
+    let src = buffer + SCENE_BUFFER_SRC
+    let (sx, sy, sw, sh) = (get_f64(src).to_f32(), get_f64(src + 8).to_f32(), get_f64(src + 16).to_f32(), get_f64(src + 24).to_f32())
+    let whole = sw <= 0.0 || sh <= 0.0
+    // Only the window's own surfaces are cut to its corners: a menu may reach past them.
+    let bounded = round.surface != 0 && surface != 0 && Wlr.surface_get_root_surface(surface) == round.surface
+    draws.push(Draw {
+        x: x * w.scale,
+        y: y * w.scale,
+        w: width * w.scale,
+        h: height * w.scale,
+        u0: if whole { 0.0 } else { sx / tw },
+        v0: if whole { 0.0 } else { sy / th },
+        u1: if whole { 1.0 } else { (sx + sw) / tw },
+        v1: if whole { 1.0 } else { (sy + sh) / th },
+        round: if bounded { round } else { Round {} },
+        opacity: get_f32(buffer + SCENE_BUFFER_OPACITY),
+        texture,
+        owned: surface == 0,
+        foreign,
+    })
+}
+
+/// Adds what `node` shows, bottom first. `x` and `y` are where its parent is on the screen.
+fn walk(w: Walk, node: u64, x: f32, y: f32, round: Round, mut draws: Vec<Draw>) needs { Libc, Wlr, std.Unsafe } {
+    if get_u8(node + NODE_ENABLED) == 0 { return }
+    let here_x = x + get_i32(node + NODE_X).to_f32()
+    let here_y = y + get_i32(node + NODE_Y).to_f32()
+    let kind = get_u32(node + NODE_TYPE)
+    if kind == NODE_BUFFER {
+        add_picture(w, node, here_x, here_y, round, mut draws)
+        return
+    }
+    if kind == NODE_RECT {
+        let colour = node + RECT_COLOR
+        draws.push(Draw {
+            x: here_x * w.scale,
+            y: here_y * w.scale,
+            w: get_i32(node + RECT_WIDTH).to_f32() * w.scale,
+            h: get_i32(node + RECT_HEIGHT).to_f32() * w.scale,
+            red: get_f32(colour),
+            green: get_f32(colour + 4),
+            blue: get_f32(colour + 8),
+            alpha: get_f32(colour + 12),
+            round: Round {},
+        })
+        return
+    }
+
+    // A tree. A window's has its record, and its border is drawn as one rounded ring.
+    let record = get_u64(node + NODE_DATA)
+    // X11 menus and tooltips are views too, but have no border rectangles.
+    let view = record != 0 && get_u64(record + R_ALIVE) == 1 && get_u64(record + R_KIND) == KIND_VIEW && get_u64(record + R_TREE) == node && get_u64(record + R_RECTS) != 0
+    let inside = round
+    let borders: Vec<u64> = []
+    if view {
+        for i in 0..4u64 {
+            borders.push(get_u64(record + R_RECTS + i * 8))
+        }
+        inside = Round {}
+        // A fullscreen window has no border and square corners.
+        if get_u8(borders[0] + NODE_ENABLED) != 0 {
+            let size = get_box(record + R_BOX)
+            let border = get_u64(w.server + S_BORDER).to_u32().to_f32() * w.scale
+            inside = Round {
+                surface: view_surface(record),
+                x: here_x * w.scale,
+                y: here_y * w.scale,
+                w: size.w.to_f32() * w.scale,
+                h: size.h.to_f32() * w.scale,
+                radius: get_u64(w.server + S_RADIUS).to_u32().to_f32() * w.scale,
+            }
+            if border > 0.0 {
+                let colour = borders[0] + RECT_COLOR
+                draws.push(Draw {
+                    x: inside.x - border,
+                    y: inside.y - border,
+                    w: inside.w + 2.0 * border,
+                    h: inside.h + 2.0 * border,
+                    red: get_f32(colour),
+                    green: get_f32(colour + 4),
+                    blue: get_f32(colour + 8),
+                    alpha: get_f32(colour + 12),
+                    round: inside,
+                    border,
+                    ring: true,
+                })
+            }
+        }
+    }
+    // `struct wl_list` is { prev, next }.
+    let head = node + TREE_CHILDREN
+    let link = get_u64(head + 8)
+    while link != head {
+        let child = link - NODE_LINK
+        if !has(borders, child) { walk(w, child, here_x, here_y, inside, mut draws) }
+        link = get_u64(link + 8)
+    }
+}
+
+/// Submits an empty pass of wlroots' own on `buffer`, with the software cursor if asked. Any
+/// pass also sends the GPU the window images wlroots has waiting to be uploaded.
+fn wlroots_pass(renderer: u64, output: u64, buffer: u64, cursors: bool) needs { Wlr } {
+    let pass = Wlr.begin_buffer_pass(renderer, buffer, 0)
+    if pass == 0 { return }
+    if cursors { Wlr.add_software_cursors(output, pass, 0) }
+    let _ = Wlr.render_pass_submit(pass)
+}
+
+/// Draws the screen with our renderer and commits it. False if it has to be left to wlroots.
+fn commit_own(server: u64, record: u64, scene_output: u64) -> bool needs { Libc, Vk, Wl, Wlr, std.Unsafe } {
+    let vk = get_u64(server + S_VK)
+    let output = get_u64(record + R_PTR)
+    if vk == 0 { return false }
+    if get_u32(output + OUTPUT_TRANSFORM) != 0 {
+        note(server, NOTE_TRANSFORM, get_u32(output + OUTPUT_TRANSFORM).to_u64())
+        return false
+    }
+    let buffer: u64 = 0
+    if Wlr.output_configure_primary_swapchain(output, 0, output + OUTPUT_SWAPCHAIN) {
+        buffer = Wlr.swapchain_acquire(get_u64(output + OUTPUT_SWAPCHAIN))
+    }
+    if buffer == 0 {
+        note(server, NOTE_SWAPCHAIN, 0)
+        return false
+    }
+    let target = target_for(server, vk, buffer)
+    let done = false
+    if target != 0 {
+        let renderer = get_u64(server + S_RENDERER)
+        let w = Walk { server, output, left: get_i32(scene_output + SCENE_OUTPUT_X), top: get_i32(scene_output + SCENE_OUTPUT_Y), scale: get_f32(output + OUTPUT_SCALE) }
+        let draws: Vec<Draw> = []
+        walk(w, get_u64(server + S_SCENE) + SCENE_TREE + TREE_NODE, -w.left.to_f32(), -w.top.to_f32(), Round {}, mut draws)
+        wlroots_pass(renderer, output, buffer, false)
+        let attribs = server + S_DMABUF
+        let _ = Wlr.buffer_get_dmabuf(buffer, attribs)
+        done = paint(vk, target, draws, get_i32(attribs + DMABUF_WIDTH), get_i32(attribs + DMABUF_HEIGHT))
+        for d in draws {
+            if d.owned { Wlr.texture_destroy(d.texture) }
+        }
+        if !done { note(server, NOTE_PAINT, 0) }
+        if done {
+            wlroots_pass(renderer, output, buffer, true)
+            let state = alloc(OUTPUT_STATE_SIZE)
+            Wlr.output_state_init(state)
+            Wlr.output_state_set_buffer(state, buffer)
+            done = Wlr.output_commit_state(output, state)
+            Wlr.output_state_finish(state)
+            Libc.free(state)
+            if done {
+                note(server, NOTE_DRAWING, get_u64(attribs + DMABUF_MODIFIER))
+            } else {
+                note(server, NOTE_COMMIT, get_u64(attribs + DMABUF_MODIFIER))
+            }
+        }
+    }
+    Wlr.buffer_unlock(buffer)
+    done
+}
+
+/// Puts a new frame on the screen if anything changed. Answers whether one was.
+fn commit_output(server: u64, record: u64, scene_output: u64) -> bool needs { Libc, Vk, Wl, Wlr, std.Unsafe } {
+    if !Wlr.scene_output_needs_frame(scene_output) { return false }
+    let ours = commit_own(server, record, scene_output)
+    // For the overlay, which names who drew.
+    set_u64(get_u64(record + R_DATA) + ST_OURS, if ours { 1u64 } else { 0 })
+    if ours { return true }
+    // wlroots redraws only what changed, which is wrong after a frame it did not draw.
+    if get_u64(server + S_VK) != 0 { Wlr.damage_ring_add_whole(scene_output + SCENE_OUTPUT_DAMAGE) }
+    Wlr.scene_output_commit(scene_output, 0)
+}

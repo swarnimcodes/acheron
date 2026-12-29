@@ -18,7 +18,9 @@ const ST_SINCE: u64 = 64
 const ST_CPU: u64 = 72
 /// Set when the next frame is only the overlay redrawing itself, which is not counted.
 const ST_OWN: u64 = 80
-const STATS_SIZE: u64 = 88
+/// Set when the last frame was drawn by our renderer.
+const ST_OURS: u64 = 88
+const STATS_SIZE: u64 = 96
 
 const CLOCK_MONOTONIC: i32 = 1
 const CLOCK_PROCESS_CPUTIME: i32 = 2
@@ -29,7 +31,7 @@ const FONT_ROWS: str = "0000000EHJLPHE4C4444EEH1248VU11E11U26AIV22VGU11HE68GUHHE
 
 const SCALE: u64 = 2
 const COLUMNS: u64 = 23
-const ROWS: u64 = 5
+const ROWS: u64 = 6
 const PAD: u64 = 8
 const WIDTH: u64 = COLUMNS * 6 * SCALE + PAD * 2
 const HEIGHT: u64 = ROWS * 9 * SCALE + PAD * 2
@@ -56,16 +58,16 @@ fn timespec_ns(at: u64) -> u64 needs { std.Unsafe } {
 }
 
 /// `wlr_scene_output_commit`, timed.
-fn timed_commit(server: u64, record: u64, scene_output: u64) needs { Libc, Wlr, std.Unsafe } {
+fn timed_commit(server: u64, record: u64, scene_output: u64) needs { Libc, Wlr, std.Unsafe, Vk, Wl } {
     let stats = get_u64(record + R_DATA)
     if !Wlr.scene_output_needs_frame(scene_output) { return }
     if get_u64(stats + ST_OWN) != 0 {
         set_u64(stats + ST_OWN, 0)
-        let _ = Wlr.scene_output_commit(scene_output, 0)
+        let _ = commit_output(server, record, scene_output)
         return
     }
     let before = now_ns(server, CLOCK_MONOTONIC)
-    if !Wlr.scene_output_commit(scene_output, 0) { return }
+    if !commit_output(server, record, scene_output) { return }
     let after = now_ns(server, CLOCK_MONOTONIC)
     let took = after - before
     set_u64(stats + ST_DRAW_SUM, get_u64(stats + ST_DRAW_SUM) + took)
@@ -231,6 +233,8 @@ fn Compositor.set_stats(mut c: Compositor, on: bool) needs { Libc, Wl, Wlr, std.
 fn Compositor.show_stats(mut c: Compositor) needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Fs } {
     if get_u64(c.server + S_STATS) == 0 { return }
     let memory = resident_mb()
+    let renderer = get_u64(c.server + S_RENDERER)
+    let api = if Wlr.renderer_is_vk(renderer) { "VULKAN" } else if Wlr.renderer_is_gles2(renderer) { "OPENGL ES" } else { "SOFTWARE" }
     for record in c.outputs {
         if get_u64(record + R_ALIVE) != 1 { continue }
         let output = get_u64(record + R_PTR)
@@ -238,6 +242,7 @@ fn Compositor.show_stats(mut c: Compositor) needs { Libc, Wl, Wlr, std.Unsafe, s
         let box = c.output_box(output)
         if box.w == 0 || scene_output == 0 { continue }
         let stats = get_u64(record + R_DATA)
+        let drawing = "$api${if get_u64(stats + ST_OURS) != 0 { " OWN" } else { "" }}"
         let elapsed = std.num.max(now_ns(c.server, CLOCK_MONOTONIC) - get_u64(stats + ST_SINCE), 1)
         let used = now_ns(c.server, CLOCK_PROCESS_CPUTIME) - get_u64(stats + ST_CPU)
         let frames = get_u64(stats + ST_FRAMES)
@@ -248,6 +253,7 @@ fn Compositor.show_stats(mut c: Compositor) needs { Libc, Wl, Wlr, std.Unsafe, s
         // Not every screen says how fast it refreshes.
         let refresh = if millihertz == 0 { "" } else { "  OF ${(millihertz + 500) / 1000} HZ" }
         let lines: Vec<str> = [
+            drawing,
             "FPS ${(frames * 1000000000 + elapsed / 2) / elapsed}$refresh",
             "DRAW ${hundredths(get_u64(stats + ST_DRAW_SUM) / drawn / 10000)} MAX ${hundredths(get_u64(stats + ST_DRAW_MAX) / 10000)} MS",
             "PRESENT ${hundredths(get_u64(stats + ST_WAIT_SUM) / waits / 10000)} MS",

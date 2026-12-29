@@ -19,7 +19,7 @@ fn create_renderer(backend: u64) -> u64 needs { Libc, Wlr, std.Unsafe, std.sys.S
 }
 
 /// The server block with everything in it, or zero if the machine cannot provide something.
-fn set_up() -> u64 needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Stdio } {
+fn set_up() -> u64 needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Stdio, Vk } {
     // Errors only.
     Wlr.log_init(1, 0)
     let server = alloc(SERVER_SIZE)
@@ -36,6 +36,11 @@ fn set_up() -> u64 needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Stdio } {
     if renderer == 0 || !Wlr.renderer_init_wl_shm(renderer, display) {
         fail_start("renderer")
         return 0
+    }
+    // `ACHERON_SCENE=wlroots` leaves the drawing to wlroots.
+    if Libc.getenv(c"ACHERON_SCENE") == 0 {
+        set_u64(server + S_VK, renderer_init(renderer))
+        if get_u64(server + S_VK) == 0 && Wlr.renderer_is_vk(renderer) { std.sys.Stdio.eprintln("acheron: our renderer would not start, so wlroots draws") }
     }
     let drawing = if Wlr.renderer_is_vk(renderer) { "Vulkan" } else if Wlr.renderer_is_gles2(renderer) { "OpenGL ES" } else { "the CPU" }
     std.sys.Stdio.eprintln("acheron: drawing with $drawing")

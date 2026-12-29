@@ -79,7 +79,14 @@ pub const S_NESTED: u64 = 760
 pub const S_STATS: u64 = 768
 pub const S_STATS_TIMER: u64 = 776
 pub const S_BUFFER_IMPL: u64 = 784
-pub const SERVER_SIZE: u64 = 792
+/// Our renderer's block, or zero when wlroots draws; and the width of rounded corners.
+pub const S_VK: u64 = 792
+pub const S_RADIUS: u64 = 800
+/// Room for one `wlr_dmabuf_attributes`.
+pub const S_DMABUF: u64 = 808
+/// One bit for each `NOTE_*` already said.
+pub const S_NOTED: u64 = 960
+pub const SERVER_SIZE: u64 = 1024
 
 pub const GRAB_NONE: u64 = 0
 pub const GRAB_MOVE: u64 = 1
@@ -155,6 +162,8 @@ pub const E_KEYBOARD_NEW: u64 = 16
 pub const E_POINTER_NEW: u64 = 17
 pub const E_RELOAD: u64 = 18
 pub const E_STATS: u64 = 19
+/// Something to say about our renderer: which `NOTE_*`, and a number that goes with it.
+pub const E_RENDER_NOTE: u64 = 20
 
 const EVENT_SIZE: u64 = 32
 

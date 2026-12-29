@@ -21,11 +21,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 2
     }
     provide { std.Unsafe } {
-        provide { Li, Libc, Wl, Wlr, Xk } { run(commands) }
+        provide { Li, Libc, Vk, Wl, Wlr, Xk } { run(commands) }
     }
 }
 
-fn run(commands: Vec<str>) -> u8 needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn run(commands: Vec<str>) -> u8 needs { Li, Libc, Vk, Wl, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let server = set_up()
     if server == 0 { return 1 }
     let path = config_path()

@@ -26,7 +26,7 @@ pub const MOD_LOGO: u32 = 64
 /// Stands for `mod` until it is known which key that is.
 pub const MOD_MAIN: u32 = 0x100
 
-pub const DEFAULT_CONFIG: str = "# The key that `mod` means: super or alt.\nmod super\n\ngap 8\nborder 2\nborder_focused #cba6f7\nborder_unfocused #45475a\n# Width of the master window, in percent.\nratio 55\n\n# terminal foot\n# launcher fuzzel\n# Run once, at startup.\n# exec swaybg -i ~/wallpaper.jpg\n\n# keyboard_layout us\n# keyboard_variant\n# keyboard_options caps:escape\nrepeat_rate 35\nrepeat_delay 300\ntap on\nnatural_scroll on\n# The performance overlay, also on mod+shift+f.\nstats off\n\nbind mod+Return terminal\nbind mod+d launcher\nbind mod+q close\nbind mod+j focus_next\nbind mod+k focus_previous\nbind mod+shift+Return promote\nbind mod+shift+space float\nbind mod+f fullscreen\nbind mod+h narrow\nbind mod+l widen\nbind mod+period next_screen\nbind mod+shift+r reload\nbind mod+shift+f stats\nbind mod+shift+e quit\n# bind mod+p spawn grim\n"
+pub const DEFAULT_CONFIG: str = "# The key that `mod` means: super or alt.\nmod super\n\ngap 8\nborder 2\n# How round windows corners are, in pixels.\ncorner_radius 10\nborder_focused #cba6f7\nborder_unfocused #45475a\n# Width of the master window, in percent.\nratio 55\n\n# terminal foot\n# launcher fuzzel\n# Run once, at startup.\n# exec swaybg -i ~/wallpaper.jpg\n\n# keyboard_layout us\n# keyboard_variant\n# keyboard_options caps:escape\nrepeat_rate 35\nrepeat_delay 300\ntap on\nnatural_scroll on\n# The performance overlay, also on mod+shift+f.\nstats off\n\nbind mod+Return terminal\nbind mod+d launcher\nbind mod+q close\nbind mod+j focus_next\nbind mod+k focus_previous\nbind mod+shift+Return promote\nbind mod+shift+space float\nbind mod+f fullscreen\nbind mod+h narrow\nbind mod+l widen\nbind mod+period next_screen\nbind mod+shift+r reload\nbind mod+shift+f stats\nbind mod+shift+e quit\n# bind mod+p spawn grim\n"
 
 pub struct Bind {
     mods: u32
@@ -41,6 +41,7 @@ pub struct Settings {
     modifier: u32 = 64
     gap: i32 = 8
     border: i32 = 2
+    radius: i32 = 10
     focused: u32 = 0xcba6f7
     unfocused: u32 = 0x45475a
     ratio: i32 = 550
@@ -158,6 +159,10 @@ fn Settings.apply_line(mut s: Settings, line: str) -> bool {
         "border" => {
             let .Some(n) = number(value, 0, 20) else { return false }
             s.border = n
+        }
+        "corner_radius" => {
+            let .Some(n) = number(value, 0, 100) else { return false }
+            s.radius = n
         }
         "border_focused" => {
             let .Some(c) = colour(value) else { return false }

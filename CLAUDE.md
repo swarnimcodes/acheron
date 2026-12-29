@@ -19,6 +19,9 @@ the built binary on a hidden display. Never run it on the session's own display 
   and marks it dead; the main loop frees it. Check `R_ALIVE` before touching `R_PTR`.
 - **X11 windows are views** with `R_X11` set; `core/views.blood` is where they differ.
 - **`policy/` is pure**: no wlroots, no I/O. This is what a window manager replaces.
+- **Two renderers draw the scene.** `core/frame.blood` and `core/render.blood` are ours (Vulkan);
+  wlroots' is the fallback, chosen frame by frame in `commit_output`. Vulkan struct layouts and
+  the shaders in `shaders/` are generated into `sys/vk_offsets.blood` by `gen/run.sh`.
 - **Struct layouts are generated** into `sys/offsets.blood`; never write an offset by hand.
 - Every C pointer is a `u64`. New C symbols must be admitted by `ffi` in `package.blood`.
 - `std.os.args()` does not include the program name.

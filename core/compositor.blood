@@ -286,6 +286,10 @@ fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr,
         c.act(e.a.to_u32(), e.b)
         return true
     }
+    if e.kind == E_RENDER_NOTE {
+        std.sys.Stdio.eprintln("acheron: ${render_note(e.a, e.b)}")
+        return false
+    }
     if e.kind == E_STATS {
         c.show_stats()
         return false

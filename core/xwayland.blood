@@ -62,6 +62,10 @@ fn on_x_unmap(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe } {
     let tree = get_u64(record + R_TREE)
     if tree != 0 { Wlr.node_destroy(tree + TREE_NODE) }
     set_u64(record + R_TREE, 0)
+    // They went with the tree.
+    for i in 0..4u64 {
+        set_u64(record + R_RECTS + i * 8, 0)
+    }
     if !x_places_itself(record) { push_event(server, Event { kind: E_VIEW_UNMAP, record }) }
 }
 

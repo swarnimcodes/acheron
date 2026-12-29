@@ -68,15 +68,16 @@ const T_X_UNMAP: u64 = 64
 const T_NEW_CONSTRAINT: u64 = 65
 const T_CONSTRAINT_DESTROY: u64 = 66
 const T_PRESENT: u64 = 67
+const T_TARGET_GONE: u64 = 68
 
 @c_fn("ac_on_signal")
 fn on_signal(listener: u64, data: u64) {
     provide { std.Unsafe } {
-        provide { Li, Libc, Wl, Wlr, Xk } { dispatch(listener, data) }
+        provide { Li, Libc, Vk, Wl, Wlr, Xk } { dispatch(listener, data) }
     }
 }
 
-fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe } {
+fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, Vk } {
     let tag = get_u64(listener + L_TAG)
     let record = get_u64(listener + L_RECORD)
     let server = get_u64(record + R_SERVER)
@@ -89,6 +90,8 @@ fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe 
         on_frame(server, record)
     } else if tag == T_PRESENT {
         if get_u64(server + S_STATS) != 0 { on_present(record, data) }
+    } else if tag == T_TARGET_GONE {
+        drop_target(server, record)
     } else if tag == T_KEY {
         on_key(server, record, data)
     } else if tag == T_MODIFIERS {
@@ -224,13 +227,13 @@ fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe 
 }
 
 /// Draws what changed. wlroots skips the work when nothing did.
-fn on_frame(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe } {
+fn on_frame(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe, Vk, Wl } {
     let scene_output = get_u64(record + R_EXTRA)
     if scene_output == 0 { return }
     if get_u64(server + S_STATS) != 0 {
         timed_commit(server, record, scene_output)
     } else {
-        let _ = Wlr.scene_output_commit(scene_output, 0)
+        let _ = commit_output(server, record, scene_output)
     }
     let now = server + S_SCRATCH
     // CLOCK_MONOTONIC

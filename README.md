@@ -22,6 +22,19 @@ acheron draws with Vulkan, and falls back to what wlroots would otherwise choose
 OpenGL ES) if Vulkan will not start. Its first lines of output say which it got.
 `WLR_RENDERER=gles2` or `=vulkan` decides instead, with no fallback.
 
+### Drawing
+
+With Vulkan, acheron draws the screen itself (`core/frame.blood` decides what, `core/render.blood`
+how), which is what gives windows rounded corners and borders (`corner_radius`, 0 for square).
+`ACHERON_SCENE=wlroots` hands drawing back to wlroots, without the corners.
+
+This renderer is young:
+
+- It redraws the whole screen for every frame, and waits on the CPU for the GPU to finish.
+- A fullscreen window is redrawn rather than sent straight to the screen.
+- Screen gamma (night light tools) is not applied.
+- YUV video and rotated screens are drawn by wlroots instead, without rounded corners.
+
 ## Configuration
 
 `~/.config/acheron/config` (or `$ACHERON_CONFIG`), one setting to a line. `./acheron
@@ -67,6 +80,7 @@ updated once a second:
 
 | Line | Meaning |
 | --- | --- |
+| `VULKAN` | what acheron draws with: `VULKAN`, `OPENGL ES` or `SOFTWARE` |
 | `FPS 60  OF 144 HZ` | frames that reached the screen; the refresh rate, where known |
 | `DRAW 0.40 MAX 1.15 MS` | CPU time to build and submit a frame: average and worst |
 | `PRESENT 5.20 MS` | from handing a frame over until it was on screen |
@@ -95,7 +109,7 @@ sent straight to the screen, so turn it off to judge a game or a video.
 - Recovery from a GPU reset, explicit sync, tearing and variable refresh.
 - Per-monitor settings in the config file: use `wlr-randr`.
 - An interface for an outside window manager: policy is `policy/`, compiled in.
-- Testing on real hardware: everything so far ran on a hidden display.
+- Much testing on real hardware: one laptop with an AMD GPU so far.
 
 ## Tests
 

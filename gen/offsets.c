@@ -7,6 +7,9 @@
 #include <sched.h>
 #include <wlr/backend.h>
 #include <wlr/interfaces/wlr_buffer.h>
+#include <wlr/render/dmabuf.h>
+#include <wlr/render/wlr_texture.h>
+#include <wlr/render/vulkan.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
@@ -47,6 +50,44 @@ int main(void) {
 	O(OUTPUT_EV_FRAME, struct wlr_output, events.frame);
 	O(OUTPUT_EV_REQUEST_STATE, struct wlr_output, events.request_state);
 	O(OUTPUT_EV_DESTROY, struct wlr_output, events.destroy);
+	O(OUTPUT_SCALE, struct wlr_output, scale);
+	O(OUTPUT_TRANSFORM, struct wlr_output, transform);
+	O(OUTPUT_SWAPCHAIN, struct wlr_output, swapchain);
+	O(NODE_ENABLED, struct wlr_scene_node, enabled);
+	O(NODE_X, struct wlr_scene_node, x);
+	O(NODE_Y, struct wlr_scene_node, y);
+	O(NODE_LINK, struct wlr_scene_node, link);
+	O(TREE_CHILDREN, struct wlr_scene_tree, children);
+	V(NODE_TREE, WLR_SCENE_NODE_TREE);
+	V(NODE_RECT, WLR_SCENE_NODE_RECT);
+	O(RECT_WIDTH, struct wlr_scene_rect, width);
+	O(RECT_HEIGHT, struct wlr_scene_rect, height);
+	O(RECT_COLOR, struct wlr_scene_rect, color);
+	O(SCENE_BUFFER_BUFFER, struct wlr_scene_buffer, buffer);
+	O(SCENE_BUFFER_OPACITY, struct wlr_scene_buffer, opacity);
+	O(SCENE_BUFFER_SRC, struct wlr_scene_buffer, src_box);
+	O(SCENE_BUFFER_DST_WIDTH, struct wlr_scene_buffer, dst_width);
+	O(SCENE_BUFFER_DST_HEIGHT, struct wlr_scene_buffer, dst_height);
+	O(SCENE_OUTPUT_DAMAGE, struct wlr_scene_output, damage_ring);
+	O(SCENE_OUTPUT_X, struct wlr_scene_output, x);
+	O(SCENE_OUTPUT_Y, struct wlr_scene_output, y);
+	O(SURFACE_BUFFER, struct wlr_surface, buffer);
+	O(CLIENT_BUFFER_SOURCE, struct wlr_client_buffer, source);
+	O(TEXTURE_WIDTH, struct wlr_texture, width);
+	O(TEXTURE_HEIGHT, struct wlr_texture, height);
+	O(BUFFER_EV_DESTROY, struct wlr_buffer, events.destroy);
+	S(DMABUF_SIZE, struct wlr_dmabuf_attributes);
+	O(DMABUF_WIDTH, struct wlr_dmabuf_attributes, width);
+	O(DMABUF_HEIGHT, struct wlr_dmabuf_attributes, height);
+	O(DMABUF_FORMAT, struct wlr_dmabuf_attributes, format);
+	O(DMABUF_MODIFIER, struct wlr_dmabuf_attributes, modifier);
+	O(DMABUF_PLANES, struct wlr_dmabuf_attributes, n_planes);
+	O(DMABUF_OFFSET, struct wlr_dmabuf_attributes, offset);
+	O(DMABUF_STRIDE, struct wlr_dmabuf_attributes, stride);
+	O(DMABUF_FD, struct wlr_dmabuf_attributes, fd);
+	S(VK_ATTRIBS_SIZE, struct wlr_vk_image_attribs);
+	O(VK_ATTRIBS_IMAGE, struct wlr_vk_image_attribs, image);
+	O(VK_ATTRIBS_FORMAT, struct wlr_vk_image_attribs, format);
 	O(OUTPUT_EV_PRESENT, struct wlr_output, events.present);
 	O(OUTPUT_REFRESH, struct wlr_output, refresh);
 	O(PRESENT_PRESENTED, struct wlr_output_event_present, presented);
