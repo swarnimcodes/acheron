@@ -1,0 +1,168 @@
+/// Creating wlroots' objects and the protocols they serve.
+namespace acheron
+
+fn fail_start(what: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("acheron: cannot create the $what")
+}
+
+/// The server block with everything in it, or zero if the machine cannot provide something.
+fn set_up() -> u64 needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Stdio } {
+    // Errors only.
+    Wlr.log_init(1, 0)
+    let server = alloc(SERVER_SIZE)
+    set_u64(server + S_QUEUE_CAP, 256)
+    set_u64(server + S_QUEUE, alloc(256 * 32))
+
+    let display = Wl.display_create()
+    let backend = Wlr.backend_autocreate(Wl.display_get_event_loop(display), server + S_SESSION)
+    if backend == 0 {
+        fail_start("backend")
+        return 0
+    }
+    let renderer = Wlr.renderer_autocreate(backend)
+    if renderer == 0 || !Wlr.renderer_init_wl_shm(renderer, display) {
+        fail_start("renderer")
+        return 0
+    }
+    let allocator = Wlr.allocator_autocreate(backend, renderer)
+    if allocator == 0 {
+        fail_start("allocator")
+        return 0
+    }
+    set_u64(server + S_DISPLAY, display)
+    set_u64(server + S_BACKEND, backend)
+    set_u64(server + S_RENDERER, renderer)
+    set_u64(server + S_ALLOCATOR, allocator)
+
+    let scene = Wlr.scene_create()
+    let layout = Wlr.output_layout_create(display)
+    set_u64(server + S_SCENE, scene)
+    set_u64(server + S_LAYOUT, layout)
+    set_u64(server + S_SCENE_LAYOUT, Wlr.scene_attach_output_layout(scene, layout))
+    for i in 0..TREES {
+        set_u64(server + S_TREES + i * 8, Wlr.scene_tree_create(scene + SCENE_TREE))
+    }
+    // Black, opaque: what shows while locked before the lock screen has drawn.
+    let black = server + S_SCRATCH + 48
+    set_f32(black + 12, 1.0)
+    set_u64(server + S_LOCK_BACKDROP, Wlr.scene_rect_create(tree_of(server, TREE_LOCK), 0, 0, black))
+    Wlr.node_set_enabled(tree_of(server, TREE_LOCK) + TREE_NODE, false)
+
+    // Buffers on the GPU, which is what lets a fullscreen window go straight to the screen.
+    // WLR_BUFFER_CAP_DMABUF
+    if Wlr.renderer_get_texture_formats(renderer, 2) != 0 {
+        Wlr.scene_set_linux_dmabuf(scene, Wlr.linux_dmabuf_create(display, 4, renderer))
+    }
+    let compositor = Wlr.compositor_create(display, 6, renderer)
+    let _ = Wlr.subcompositor_create(display)
+    let _ = Wlr.data_device_manager_create(display)
+    let _ = Wlr.primary_selection_create(display)
+    let _ = Wlr.data_control_create(display)
+    let _ = Wlr.ext_data_control_create(display, 1)
+    let _ = Wlr.viewporter_create(display)
+    let _ = Wlr.presentation_create(display, backend, 2)
+    let _ = Wlr.single_pixel_buffer_create(display)
+    let _ = Wlr.fractional_scale_create(display, 1)
+    let _ = Wlr.screencopy_create(display)
+    let _ = Wlr.output_capture_source_create(display, 1)
+    let _ = Wlr.image_copy_capture_create(display, 1)
+    let _ = Wlr.xdg_output_create(display, layout)
+    Wlr.scene_set_gamma_control(scene, Wlr.gamma_control_create(display))
+
+    let cursor = Wlr.cursor_create()
+    Wlr.cursor_attach_output_layout(cursor, layout)
+    set_u64(server + S_CURSOR, cursor)
+    set_u64(server + S_XCURSOR, Wlr.xcursor_manager_create(0, 24))
+    let seat = Wlr.seat_create(display, c"seat0")
+    set_u64(server + S_SEAT, seat)
+    // Both at once, so that a client may ask before a device has appeared.
+    Wlr.seat_set_capabilities(seat, CAP_POINTER | CAP_KEYBOARD)
+
+    set_u64(server + S_IDLE, Wlr.idle_notifier_create(display))
+    set_u64(server + S_RELATIVE, Wlr.relative_pointer_create(display))
+    set_u64(server + S_OUTPUT_MANAGER, Wlr.output_manager_create(display))
+    set_u64(server + S_CONSTRAINTS, Wlr.constraints_create(display))
+    // Started only when an X11 program first connects.
+    set_u64(server + S_XWAYLAND, Wlr.xwayland_create(display, compositor, true))
+
+    // Listeners that last as long as the compositor.
+    let record = new_record(server, KIND_SERVER, server)
+    set_u64(server + S_RECORD, record)
+    listen(record, backend + BACKEND_EV_NEW_OUTPUT, T_NEW_OUTPUT)
+    listen(record, backend + BACKEND_EV_NEW_INPUT, T_NEW_INPUT)
+    listen(record, cursor + CURSOR_EV_MOTION, T_MOTION)
+    listen(record, cursor + CURSOR_EV_MOTION_ABSOLUTE, T_MOTION_ABSOLUTE)
+    listen(record, cursor + CURSOR_EV_BUTTON, T_BUTTON)
+    listen(record, cursor + CURSOR_EV_AXIS, T_AXIS)
+    listen(record, cursor + CURSOR_EV_FRAME, T_POINTER_FRAME)
+    listen(record, seat + SEAT_EV_SET_CURSOR, T_SET_CURSOR)
+    listen(record, seat + SEAT_EV_SET_SELECTION, T_SET_SELECTION)
+    listen(record, seat + SEAT_EV_SET_PRIMARY, T_SET_PRIMARY)
+    listen(record, seat + SEAT_EV_REQUEST_DRAG, T_REQUEST_DRAG)
+    listen(record, seat + SEAT_EV_START_DRAG, T_START_DRAG)
+    let shell = Wlr.xdg_shell_create(display, 6)
+    listen(record, shell + XDG_SHELL_EV_NEW_TOPLEVEL, T_NEW_TOPLEVEL)
+    listen(record, shell + XDG_SHELL_EV_NEW_POPUP, T_NEW_POPUP)
+    listen(record, Wlr.layer_shell_create(display, 4) + LAYER_SHELL_EV_NEW, T_NEW_LAYER)
+    listen(record, Wlr.decoration_manager_create(display) + DECORATION_EV_NEW, T_NEW_DECORATION)
+    listen(record, Wlr.cursor_shape_create(display, 1) + CURSOR_SHAPE_EV_SET, T_SET_SHAPE)
+    listen(record, Wlr.virtual_keyboard_create(display) + VKBD_EV_NEW, T_NEW_VKBD)
+    listen(record, Wlr.virtual_pointer_create(display) + VPTR_EV_NEW, T_NEW_VPTR)
+    listen(record, Wlr.lock_manager_create(display) + LOCK_MANAGER_EV_NEW, T_NEW_LOCK)
+    listen(record, Wlr.idle_inhibit_create(display) + IDLE_INHIBIT_EV_NEW, T_NEW_INHIBITOR)
+    listen(record, Wlr.activation_create(display) + ACTIVATION_EV_REQUEST, T_ACTIVATE)
+    let manager = get_u64(server + S_OUTPUT_MANAGER)
+    listen(record, manager + OUTPUT_MANAGER_EV_APPLY, T_OUTPUT_APPLY)
+    listen(record, manager + OUTPUT_MANAGER_EV_TEST, T_OUTPUT_TEST)
+    listen(record, get_u64(server + S_CONSTRAINTS) + CONSTRAINTS_EV_NEW, T_NEW_CONSTRAINT)
+    let xwayland = get_u64(server + S_XWAYLAND)
+    if xwayland != 0 {
+        Wlr.xwayland_set_seat(xwayland, seat)
+        listen(record, xwayland + XWAYLAND_EV_NEW_SURFACE, T_NEW_X)
+    }
+    server
+}
+
+/// Gets the compositor run ahead of ordinary programs when the system allows it, so that a
+/// busy machine does not make the pointer stutter.
+fn raise_priority(server: u64) needs { Libc, std.Unsafe } {
+    let param = server + S_SCRATCH
+    set_i32(param, 1)
+    let _ = Libc.sched_setscheduler(0, SCHED_ROUND_ROBIN, param)
+}
+
+/// Starts serving clients. Answers with the compositor, ready to run.
+fn start(server: u64, move settings: Settings, move config: str) -> Option<Compositor> needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Stdio } {
+    let display = get_u64(server + S_DISPLAY)
+    let socket = Wl.display_add_socket_auto(display)
+    if socket == 0 {
+        fail_start("Wayland socket")
+        return .None
+    }
+    if !Wlr.backend_start(get_u64(server + S_BACKEND)) {
+        fail_start("display: the backend would not start")
+        return .None
+    }
+    // Only now: a nested backend reads the outer display's name when it starts.
+    let _ = Libc.set_env_raw(c"WAYLAND_DISPLAY", socket, 1)
+    // Not the outer session's X server, if there is one.
+    let xwayland = get_u64(server + S_XWAYLAND)
+    if xwayland != 0 {
+        let _ = Libc.set_env_raw(c"DISPLAY", get_u64(xwayland + XWAYLAND_DISPLAY_NAME), 1)
+    }
+    let _ = Libc.setenv(c"XDG_CURRENT_DESKTOP", c"acheron", 1)
+    watch_host(server)
+    let name = get_str(socket)
+    std.sys.Stdio.eprintln("acheron: running on $name")
+    .Some(Compositor { server, model: Model.new(), views: [], outputs: [], layers: [], lock_surfaces: [], keyboards: [], pointers: [], told: Map.new(), settings, config })
+}
+
+fn shut_down(server: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let display = get_u64(server + S_DISPLAY)
+    unlisten(get_u64(server + S_RECORD))
+    let xwayland = get_u64(server + S_XWAYLAND)
+    if xwayland != 0 { Wlr.xwayland_destroy(xwayland) }
+    Wl.display_destroy_clients(display)
+    Wlr.backend_destroy(get_u64(server + S_BACKEND))
+    Wl.display_destroy(display)
+}

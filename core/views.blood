@@ -1,0 +1,76 @@
+/// What differs between a Wayland window and an X11 one.
+namespace acheron
+
+fn is_x11(record: u64) -> bool needs { std.Unsafe } { get_u64(record + R_X11) != 0 }
+
+/// The surface that takes this view's input, or zero.
+fn view_surface(record: u64) -> u64 needs { std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    if is_x11(record) { return get_u64(object + X_SURFACE) }
+    get_u64(get_u64(object + TOPLEVEL_BASE) + XDG_SURFACE_SURFACE)
+}
+
+fn x_move_resize(surface: u64, b: Box) needs { Wlr } {
+    Wlr.x_configure(surface, b.x.to_i16(), b.y.to_i16(), std.num.max(b.w, 1).to_u16(), std.num.max(b.h, 1).to_u16())
+}
+
+/// Tells a window its size. An X11 window is told where it is too, or its menus open in the
+/// wrong place.
+fn view_resize(record: u64, b: Box) needs { Wlr, std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    if is_x11(record) {
+        x_move_resize(object, b)
+    } else {
+        let _ = Wlr.toplevel_set_size(object, b.w, b.h)
+    }
+}
+
+fn view_set_fullscreen(record: u64, on: bool) needs { Wlr, std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    if is_x11(record) {
+        Wlr.x_set_fullscreen(object, on)
+    } else {
+        let _ = Wlr.toplevel_set_fullscreen(object, on)
+    }
+}
+
+fn view_set_activated(record: u64, on: bool) needs { Wlr, std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    if is_x11(record) {
+        Wlr.x_activate(object, on)
+        // XCB_STACK_MODE_ABOVE
+        if on { Wlr.x_restack(object, 0, 0) }
+    } else {
+        let _ = Wlr.toplevel_set_activated(object, on)
+    }
+}
+
+fn view_close(record: u64) needs { Wlr, std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    if is_x11(record) { Wlr.x_close(object) } else { Wlr.toplevel_send_close(object) }
+}
+
+/// Whether it asked to cover the screen before it appeared, as a video player may.
+fn view_wants_fullscreen(record: u64) -> bool needs { std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    if is_x11(record) { return get_u8(object + X_FULLSCREEN) != 0 }
+    get_u8(object + TOPLEVEL_REQUESTED_FULLSCREEN) != 0
+}
+
+/// A dialog, or a window that cannot change size, floats at the size it chose.
+fn floating_size(record: u64) -> Option<(i32, i32)> needs { std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    if is_x11(record) {
+        let hints = get_u64(object + X_SIZE_HINTS)
+        let fixed = hints != 0 && get_i32(hints + HINTS_MIN_W) > 0 && get_i32(hints + HINTS_MIN_W) == get_i32(hints + HINTS_MAX_W) && get_i32(hints + HINTS_MIN_H) == get_i32(hints + HINTS_MAX_H)
+        if get_u64(object + X_PARENT) == 0 && get_u8(object + X_MODAL) == 0 && !fixed { return .None }
+        let (w, h) = (get_u16(object + X_WIDTH).to_i32(), get_u16(object + X_HEIGHT).to_i32())
+        return if w > 0 && h > 0 { .Some((w, h)) } else { .None }
+    }
+    let (min_w, min_h) = (get_i32(object + TOPLEVEL_MIN_W), get_i32(object + TOPLEVEL_MIN_H))
+    let fixed = min_w > 0 && min_h > 0 && min_w == get_i32(object + TOPLEVEL_MAX_W) && min_h == get_i32(object + TOPLEVEL_MAX_H)
+    if get_u64(object + TOPLEVEL_PARENT) == 0 && !fixed { return .None }
+    let geometry = get_box(get_u64(object + TOPLEVEL_BASE) + XDG_SURFACE_GEOMETRY)
+    if geometry.w <= 0 || geometry.h <= 0 { return .None }
+    .Some((geometry.w, geometry.h))
+}

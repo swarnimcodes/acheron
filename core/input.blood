@@ -1,0 +1,292 @@
+/// Keyboard and pointer. All of it runs inside the callback, so that input reaches the
+/// application without waiting for the main loop.
+namespace acheron
+
+const KEYSYM_VT_FIRST: u32 = 0x1008fe01
+const KEYSYM_VT_LAST: u32 = 0x1008fe0c
+const BUTTON_LEFT: u32 = 0x110
+const BUTTON_RIGHT: u32 = 0x111
+
+// Binding table entries are four `u32`: modifiers, keysym, action, argument.
+pub const BINDING_SIZE: u64 = 16
+
+fn taken_bit(server: u64, code: u32) -> (u64, u64) {
+    let c = code.to_u64() % (TAKEN_WORDS * 64)
+    (server + S_TAKEN + c / 64 * 8, 1u64 << (c % 64))
+}
+
+/// Gives the keyboard to `surface`. Keys taken as shortcuts are left out of those reported as
+/// held: their release is swallowed, so the window would think them down for good.
+fn give_keyboard(server: u64, surface: u64) needs { Wlr, std.Unsafe } {
+    let seat = get_u64(server + S_SEAT)
+    let keyboard = Wlr.seat_get_keyboard(seat)
+    if keyboard == 0 {
+        Wlr.seat_keyboard_notify_enter(seat, surface, 0, 0, 0)
+        return
+    }
+    let n = 0u64
+    for i in 0..get_u64(keyboard + KEYBOARD_NUM_KEYCODES) {
+        let code = get_u32(keyboard + KEYBOARD_KEYCODES + i * 4)
+        let (word, bit) = taken_bit(server, code)
+        if get_u64(word) & bit != 0 { continue }
+        set_u32(server + S_ENTER + n * 4, code)
+        n += 1
+    }
+    Wlr.seat_keyboard_notify_enter(seat, surface, server + S_ENTER, n, keyboard + KEYBOARD_MODIFIERS)
+}
+
+fn notify_activity(server: u64) needs { Wlr, std.Unsafe } {
+    Wlr.idle_notify_activity(get_u64(server + S_IDLE), get_u64(server + S_SEAT))
+}
+
+fn on_key(server: u64, record: u64, event: u64) needs { Libc, Wlr, Xk, std.Unsafe } {
+    let keyboard = get_u64(record + R_PTR)
+    let code = get_u32(event + KEY_CODE)
+    let state = get_u32(event + KEY_STATE)
+    let time = get_u32(event + KEY_TIME)
+    let (word, bit) = taken_bit(server, code)
+    notify_activity(server)
+    if state == PRESSED {
+        let xkb = get_u64(keyboard + KEYBOARD_XKB_STATE)
+        // What the key types as things stand, which is how VT switching arrives.
+        let out = server + S_SCRATCH
+        let n = Xk.state_key_get_syms(xkb, code + 8, out)
+        let syms = get_u64(out)
+        for i in 0..std.num.max(n, 0).to_u64() {
+            let sym = get_u32(syms + i * 4)
+            if sym >= KEYSYM_VT_FIRST && sym <= KEYSYM_VT_LAST {
+                let session = get_u64(server + S_SESSION)
+                if session != 0 {
+                    let _ = Wlr.session_change_vt(session, sym - KEYSYM_VT_FIRST + 1)
+                }
+                set_u64(word, get_u64(word) | bit)
+                return
+            }
+        }
+        // Bindings name the unshifted key: Shift with 1, not "!".
+        let held = Wlr.keyboard_get_modifiers(keyboard) & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_LOGO)
+        // A locked screen takes no commands.
+        if held != 0 && get_u64(server + S_LOCKED) == 0 {
+            let keymap = Xk.state_get_keymap(xkb)
+            if Xk.keymap_key_get_syms_by_level(keymap, code + 8, Xk.state_key_get_layout(xkb, code + 8), 0, out) > 0 {
+                let sym = Xk.keysym_to_lower(get_u32(get_u64(out)))
+                let table = get_u64(server + S_BINDINGS)
+                for i in 0..get_u64(server + S_BINDINGS_LEN) {
+                    let at = table + i * BINDING_SIZE
+                    if get_u32(at) != held || get_u32(at + 4) != sym { continue }
+                    push_event(server, Event { kind: E_ACTION, record: 0, a: get_u32(at + 8).to_u64(), b: get_u32(at + 12).to_u64() })
+                    set_u64(word, get_u64(word) | bit)
+                    return
+                }
+            }
+        }
+    } else if get_u64(word) & bit != 0 {
+        set_u64(word, get_u64(word) & (0xffffffffffffffffu64 ^ bit))
+        return
+    }
+    let seat = get_u64(server + S_SEAT)
+    Wlr.seat_set_keyboard(seat, keyboard)
+    Wlr.seat_keyboard_notify_key(seat, time, code, state)
+}
+
+fn on_modifiers(server: u64, record: u64) needs { Wlr, std.Unsafe } {
+    let keyboard = get_u64(record + R_PTR)
+    let seat = get_u64(server + S_SEAT)
+    Wlr.seat_set_keyboard(seat, keyboard)
+    Wlr.seat_keyboard_notify_modifiers(seat, keyboard + KEYBOARD_MODIFIERS)
+}
+
+/// What is under a point: the surface to send input to, with the point inside it, and the
+/// record of the view or layer it belongs to.
+@derive(Copy)
+struct Under {
+    surface: u64 = 0
+    sx: f64 = 0.0
+    sy: f64 = 0.0
+    record: u64 = 0
+}
+
+fn under(server: u64, x: f64, y: f64) -> Under needs { Wlr, std.Unsafe } {
+    // While locked, only the lock screen can be touched.
+    let root = if get_u64(server + S_LOCKED) != 0 { tree_of(server, TREE_LOCK) } else { get_u64(server + S_SCENE) + SCENE_TREE }
+    let out = server + S_SCRATCH
+    let node = Wlr.node_at(root + TREE_NODE, x, y, out, out + 8)
+    if node == 0 || get_u32(node + NODE_TYPE) != NODE_BUFFER { return Under {} }
+    let surface_node = Wlr.scene_surface_from_buffer(Wlr.scene_buffer_from_node(node))
+    if surface_node == 0 { return Under {} }
+    let hit = Under { surface: get_u64(surface_node + SCENE_SURFACE_SURFACE), sx: get_f64(out), sy: get_f64(out + 8), record: 0 }
+    let tree = get_u64(node + NODE_PARENT)
+    while tree != 0 {
+        let record = get_u64(tree + TREE_NODE + NODE_DATA)
+        if record != 0 && get_u64(record + R_ALIVE) == 1 { return Under { record, ..hit } }
+        tree = get_u64(tree + TREE_NODE + NODE_PARENT)
+    }
+    hit
+}
+
+fn show_default_cursor(server: u64) needs { Wlr, std.Unsafe } {
+    Wlr.cursor_set_xcursor(get_u64(server + S_CURSOR), get_u64(server + S_XCURSOR), c"default")
+}
+
+/// Starts dragging a view's position or size with the pointer.
+fn begin_grab(server: u64, record: u64, mode: u64, edges: u32) needs { std.Unsafe } {
+    let cursor = get_u64(server + S_CURSOR)
+    set_u64(server + S_GRAB_MODE, mode)
+    set_u64(server + S_GRAB_RECORD, record)
+    set_f64(server + S_GRAB_X, get_f64(cursor + CURSOR_X))
+    set_f64(server + S_GRAB_Y, get_f64(cursor + CURSOR_Y))
+    set_box(server + S_GRAB_BOX, get_box(record + R_BOX))
+    set_u32(server + S_GRAB_EDGES, edges)
+}
+
+const EDGE_TOP: u32 = 1
+const EDGE_BOTTOM: u32 = 2
+const EDGE_LEFT: u32 = 4
+const EDGE_RIGHT: u32 = 8
+const SMALLEST: i32 = 60
+
+/// The box a drag of `(dx, dy)` makes of `from`.
+pub fn dragged(from: Box, mode: u64, edges: u32, dx: i32, dy: i32) -> Box {
+    if mode == GRAB_MOVE { return Box { x: from.x + dx, y: from.y + dy, ..from } }
+    let (x, y, w, h) = (from.x, from.y, from.w, from.h)
+    if edges & EDGE_LEFT != 0 {
+        w = std.num.max(from.w - dx, SMALLEST)
+        x = from.x + from.w - w
+    } else if edges & EDGE_RIGHT != 0 {
+        w = std.num.max(from.w + dx, SMALLEST)
+    }
+    if edges & EDGE_TOP != 0 {
+        h = std.num.max(from.h - dy, SMALLEST)
+        y = from.y + from.h - h
+    } else if edges & EDGE_BOTTOM != 0 {
+        h = std.num.max(from.h + dy, SMALLEST)
+    }
+    Box { x, y, w, h }
+}
+
+fn drag_grabbed(server: u64) -> bool needs { Wlr, std.Unsafe } {
+    let mode = get_u64(server + S_GRAB_MODE)
+    if mode == GRAB_NONE { return false }
+    let record = get_u64(server + S_GRAB_RECORD)
+    if get_u64(record + R_ALIVE) != 1 { return false }
+    let cursor = get_u64(server + S_CURSOR)
+    let dx = (get_f64(cursor + CURSOR_X) - get_f64(server + S_GRAB_X)).to_i32()
+    let dy = (get_f64(cursor + CURSOR_Y) - get_f64(server + S_GRAB_Y)).to_i32()
+    let b = dragged(get_box(server + S_GRAB_BOX), mode, get_u32(server + S_GRAB_EDGES), dx, dy)
+    set_box(record + R_BOX, b)
+    place_view(record, b, true)
+    // An X11 window has to hear that it moved too.
+    if mode == GRAB_RESIZE || is_x11(record) { view_resize(record, b) }
+    true
+}
+
+fn pointer_moved(server: u64, time: u32) needs { Wlr, std.Unsafe } {
+    let cursor = get_u64(server + S_CURSOR)
+    let (x, y) = (get_f64(cursor + CURSOR_X), get_f64(cursor + CURSOR_Y))
+    let icon = get_u64(server + S_DRAG_ICON)
+    if icon != 0 { Wlr.node_set_position(icon, x.to_i32(), y.to_i32()) }
+    if drag_grabbed(server) { return }
+    let seat = get_u64(server + S_SEAT)
+    let hit = under(server, x, y)
+    if hit.surface == 0 {
+        show_default_cursor(server)
+        Wlr.seat_pointer_notify_clear_focus(seat)
+        return
+    }
+    // Entering sends nothing when the pointer is already there.
+    Wlr.seat_pointer_notify_enter(seat, hit.surface, hit.sx, hit.sy)
+    Wlr.seat_pointer_notify_motion(seat, time, hit.sx, hit.sy)
+}
+
+/// A game may hold the pointer still, reading only its movement, or keep it on its window.
+fn held_by_constraint(server: u64, dx: f64, dy: f64) -> bool needs { Wlr, std.Unsafe } {
+    let seat = get_u64(server + S_SEAT)
+    let focused = get_u64(seat + SEAT_POINTER_SURFACE)
+    let wanted = if focused == 0 || get_u64(server + S_GRAB_MODE) != GRAB_NONE { 0u64 } else { Wlr.constraint_for_surface(get_u64(server + S_CONSTRAINTS), focused, seat) }
+    let active = get_u64(server + S_CONSTRAINT)
+    if wanted != active {
+        if active != 0 { Wlr.constraint_deactivated(active) }
+        if wanted != 0 { Wlr.constraint_activated(wanted) }
+        set_u64(server + S_CONSTRAINT, wanted)
+    }
+    if wanted == 0 { return false }
+    if get_u32(wanted + CONSTRAINT_TYPE) == CONSTRAINT_LOCKED { return true }
+    let cursor = get_u64(server + S_CURSOR)
+    under(server, get_f64(cursor + CURSOR_X) + dx, get_f64(cursor + CURSOR_Y) + dy).surface != focused
+}
+
+fn on_motion(server: u64, event: u64) needs { Wlr, std.Unsafe } {
+    let device = get_u64(event + MOTION_POINTER)
+    let (dx, dy) = (get_f64(event + MOTION_DX), get_f64(event + MOTION_DY))
+    notify_activity(server)
+    // Games read movement itself, not only where the pointer ends up.
+    Wlr.relative_motion(get_u64(server + S_RELATIVE), get_u64(server + S_SEAT), get_u32(event + MOTION_TIME).to_u64() * 1000, dx, dy, get_f64(event + MOTION_UNACCEL_DX), get_f64(event + MOTION_UNACCEL_DY))
+    if held_by_constraint(server, dx, dy) { return }
+    Wlr.cursor_move(get_u64(server + S_CURSOR), device, dx, dy)
+    pointer_moved(server, get_u32(event + MOTION_TIME))
+}
+
+/// Gives the pointer to whatever is now under it.
+fn refresh_pointer(server: u64) needs { Libc, Wlr, std.Unsafe } {
+    if get_u64(server + S_GRAB_MODE) != GRAB_NONE || get_u64(get_u64(server + S_SEAT) + SEAT_POINTER_BUTTONS) != 0 { return }
+    let now = server + S_SCRATCH + 40
+    let at = server + S_SCRATCH + 16
+    let _ = Libc.clock_gettime(1, at)
+    // Seconds and nanoseconds, as the milliseconds events carry.
+    let ms = (get_u64(at) * 1000 + get_u64(at + 8) / 1_000_000) % 0x1_0000_0000
+    set_u64(now, ms)
+    pointer_moved(server, get_u32(now))
+}
+
+fn on_motion_absolute(server: u64, event: u64) needs { Wlr, std.Unsafe } {
+    let device = get_u64(event + ABSOLUTE_POINTER)
+    notify_activity(server)
+    Wlr.cursor_warp_absolute(get_u64(server + S_CURSOR), device, get_f64(event + ABSOLUTE_X), get_f64(event + ABSOLUTE_Y))
+    pointer_moved(server, get_u32(event + ABSOLUTE_TIME))
+}
+
+fn on_button(server: u64, event: u64) needs { Libc, Wlr, std.Unsafe } {
+    let seat = get_u64(server + S_SEAT)
+    let time = get_u32(event + BUTTON_TIME)
+    let button = get_u32(event + BUTTON_CODE)
+    let state = get_u32(event + BUTTON_STATE)
+    notify_activity(server)
+    if state != PRESSED {
+        if get_u64(server + S_GRAB_MODE) != GRAB_NONE {
+            set_u64(server + S_GRAB_MODE, GRAB_NONE)
+            pointer_moved(server, time)
+            return
+        }
+        let _ = Wlr.seat_pointer_notify_button(seat, time, button, state)
+        return
+    }
+    let cursor = get_u64(server + S_CURSOR)
+    let hit = under(server, get_f64(cursor + CURSOR_X), get_f64(cursor + CURSOR_Y))
+    if hit.record != 0 {
+        push_event(server, Event { kind: E_FOCUS, record: hit.record })
+        let keyboard = Wlr.seat_get_keyboard(seat)
+        let held = if keyboard != 0 { Wlr.keyboard_get_modifiers(keyboard) } else { 0u32 }
+        if held & get_u32(server + S_MOD) != 0 && get_u64(hit.record + R_KIND) == KIND_VIEW && (button == BUTTON_LEFT || button == BUTTON_RIGHT) {
+            let mode = if button == BUTTON_LEFT { GRAB_MOVE } else { GRAB_RESIZE }
+            push_event(server, Event { kind: E_REQUEST_GRAB, record: hit.record, a: mode, b: (EDGE_RIGHT | EDGE_BOTTOM).to_u64() })
+            return
+        }
+    }
+    let _ = Wlr.seat_pointer_notify_button(seat, time, button, state)
+}
+
+fn on_axis(server: u64, event: u64) needs { Wlr, std.Unsafe } {
+    notify_activity(server)
+    Wlr.seat_pointer_notify_axis(get_u64(server + S_SEAT), get_u32(event + AXIS_TIME), get_u32(event + AXIS_ORIENTATION), get_f64(event + AXIS_DELTA), get_i32(event + AXIS_DISCRETE), get_u32(event + AXIS_SOURCE), get_u32(event + AXIS_DIRECTION))
+}
+
+/// A client may set the cursor only while the pointer is over it.
+fn on_set_cursor(server: u64, event: u64) needs { Wlr, std.Unsafe } {
+    if get_u64(event + SET_CURSOR_CLIENT) != get_u64(get_u64(server + S_SEAT) + SEAT_POINTER_CLIENT) { return }
+    Wlr.cursor_set_surface(get_u64(server + S_CURSOR), get_u64(event + SET_CURSOR_SURFACE), get_i32(event + SET_CURSOR_HOTSPOT_X), get_i32(event + SET_CURSOR_HOTSPOT_Y))
+}
+
+fn on_set_shape(server: u64, event: u64) needs { Wlr, std.Unsafe } {
+    if get_u64(event + SHAPE_CLIENT) != get_u64(get_u64(server + S_SEAT) + SEAT_POINTER_CLIENT) { return }
+    Wlr.cursor_set_xcursor_raw(get_u64(server + S_CURSOR), get_u64(server + S_XCURSOR), Wlr.cursor_shape_name(get_u32(event + SHAPE_SHAPE)))
+}

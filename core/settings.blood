@@ -1,0 +1,144 @@
+/// Loading the config file, putting it into effect, and noticing when it changes.
+namespace acheron
+
+/// `$ACHERON_CONFIG`, else `acheron/config` under the config home.
+fn config_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("ACHERON_CONFIG") is .Some(path) { return path }
+    let home = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var_non_empty("HOME") ?? ""}/.config"
+    "$home/acheron/config"
+}
+
+fn load_settings(path: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let text = ""
+    if std.sys.Fs.exists(path) ?? false {
+        text = std.sys.Fs.read_text(path) ?? ""
+    }
+    let (settings, bad) = parse_settings(text)
+    for line in bad {
+        std.sys.Stdio.eprintln("acheron: $path:$line: not understood, skipped")
+    }
+    // The environment is for running inside another compositor, so it wins.
+    if (std.sys.Env.var_non_empty("ACHERON_MOD") ?? "") == "alt" { settings.modifier = MOD_ALT }
+    if settings.terminal.is_empty() { settings.terminal = std.sys.Env.var_non_empty("TERMINAL") ?? "foot" }
+    if settings.launcher.is_empty() { settings.launcher = std.sys.Env.var_non_empty("ACHERON_LAUNCHER") ?? "fuzzel" }
+    settings
+}
+
+/// An XKB key name as the unshifted symbol bindings are matched against, or zero.
+fn keysym_of(name: str) -> u32 needs { Xk } {
+    provide { std.mem.Arena } {
+        try {
+            // XKB_KEYSYM_CASE_INSENSITIVE
+            Xk.keysym_to_lower(Xk.keysym_from_name(std.ffi.CStr.from_str(name)?, 1))
+        } catch {
+            std.Malformed => 0,
+        }
+    }
+}
+
+fn keep_name(server: u64, field: u64, name: str) needs { Libc, std.Unsafe } {
+    let old = get_u64(server + field)
+    set_u64(server + field, c_string(name))
+    if old != 0 { Libc.free(old) }
+}
+
+/// Puts into the server block what callbacks read.
+fn write_settings(server: u64, s: Settings) needs { Libc, Xk, std.Unsafe, std.sys.Stdio } {
+    let table = alloc(std.num.max(s.binds.len(), 1) * BINDING_SIZE)
+    let n: u64 = 0
+    for i in 0..s.binds.len() {
+        let sym = keysym_of(s.binds[i].key)
+        if sym == 0 {
+            std.sys.Stdio.eprintln("acheron: no key is called ${s.binds[i].key}")
+            continue
+        }
+        let mods = s.binds[i].mods
+        let held = if mods & MOD_MAIN != 0 { (mods ^ MOD_MAIN) | s.modifier } else { mods }
+        let at = table + n * BINDING_SIZE
+        set_u32(at, held)
+        set_u32(at + 4, sym)
+        set_u32(at + 8, s.binds[i].action)
+        set_u32(at + 12, i.to_u32())
+        n += 1
+    }
+    let old = get_u64(server + S_BINDINGS)
+    set_u64(server + S_BINDINGS, table)
+    set_u64(server + S_BINDINGS_LEN, n)
+    if old != 0 { Libc.free(old) }
+    set_u32(server + S_MOD, s.modifier)
+    set_u64(server + S_BORDER, s.border.to_u32().to_u64())
+    set_u64(server + S_TAP, if s.tap { 1u64 } else { 0 })
+    set_u64(server + S_NATURAL, if s.natural_scroll { 1u64 } else { 0 })
+    set_u64(server + S_REPEAT_RATE, s.repeat_rate.to_u32().to_u64())
+    set_u64(server + S_REPEAT_DELAY, s.repeat_delay.to_u32().to_u64())
+    keep_name(server, S_XKB_LAYOUT, s.keyboard_layout)
+    keep_name(server, S_XKB_VARIANT, s.keyboard_variant)
+    keep_name(server, S_XKB_OPTIONS, s.keyboard_options)
+}
+
+/// Gives a real keyboard the configured keymap and repeat. A virtual one brings its own.
+fn configure_keyboard(server: u64, keyboard: u64) needs { Wlr, Xk, std.Unsafe } {
+    let context = Xk.context_new(0)
+    if context == 0 { return }
+    // struct xkb_rule_names: rules, model, layout, variant, options. A null one means the
+    // XKB_DEFAULT_* variable, or else xkbcommon's default.
+    let names = server + S_SCRATCH
+    set_u64(names, 0)
+    set_u64(names + 8, 0)
+    set_u64(names + 16, get_u64(server + S_XKB_LAYOUT))
+    set_u64(names + 24, get_u64(server + S_XKB_VARIANT))
+    set_u64(names + 32, get_u64(server + S_XKB_OPTIONS))
+    let keymap = Xk.keymap_new_from_names(context, names, 0)
+    // xkbcommon has already said what is wrong with the names.
+    if keymap == 0 {
+        keymap = Xk.keymap_new_from_names(context, 0, 0)
+    }
+    if keymap != 0 {
+        let _ = Wlr.keyboard_set_keymap(keyboard, keymap)
+        Xk.keymap_unref(keymap)
+    }
+    Xk.context_unref(context)
+    Wlr.keyboard_set_repeat_info(keyboard, get_u64(server + S_REPEAT_RATE).to_u32().to_i32(), get_u64(server + S_REPEAT_DELAY).to_u32().to_i32())
+}
+
+/// Watches the config file's folder, since editors often replace the file rather than write to
+/// it. Without the folder there is nothing to watch, and `reload` is the way.
+fn watch_config(server: u64, path: str) needs { Libc, Wl, std.Unsafe, std.sys.Stdio } {
+    let folder = ""
+    for i in 0..path.len() {
+        // The last slash.
+        if path.byte(i) == 47 {
+            let head: str = path[0..i]
+            folder = head.clone()
+        }
+    }
+    if folder.is_empty() || folder == "/dev" { return }
+    // IN_NONBLOCK | IN_CLOEXEC
+    let fd = Libc.inotify_init1(0x80800)
+    if fd < 0 { return }
+    provide { std.mem.Arena } {
+        try {
+            // IN_CLOSE_WRITE | IN_MOVED_TO
+            if Libc.inotify_add_watch(fd, std.ffi.CStr.from_str(folder)?, 0x88) < 0 { return }
+            let events = Wl.display_get_event_loop(get_u64(server + S_DISPLAY))
+            // WL_EVENT_READABLE
+            let _ = Wl.event_loop_add_fd(events, fd, 1, Libc.on_config_address().raw(), server)
+        } catch {
+            std.Malformed => std.sys.Stdio.eprintln("acheron: cannot watch a path with a NUL in it"),
+        }
+    }
+}
+
+@c_fn("ac_on_config")
+fn on_config_changed(fd: i32, _mask: u32, server: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Libc } {
+            // What changed does not matter: the file is read again.
+            let buffer = alloc(4096)
+            while Libc.read(fd, buffer, 4096) > 0 {}
+            Libc.free(buffer)
+            push_event(server, Event { kind: E_RELOAD, record: 0 })
+        }
+    }
+    0
+}

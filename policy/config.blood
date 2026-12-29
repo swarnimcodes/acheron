@@ -1,0 +1,249 @@
+/// The config file, as data. Lines are `name value`; `#` starts a comment line.
+namespace acheron
+
+pub const A_SPAWN: u32 = 1
+pub const A_LAUNCHER: u32 = 2
+pub const A_CLOSE: u32 = 3
+pub const A_FOCUS_NEXT: u32 = 4
+pub const A_FOCUS_PREVIOUS: u32 = 5
+pub const A_PROMOTE: u32 = 6
+pub const A_VIEW: u32 = 7
+pub const A_SEND: u32 = 8
+pub const A_FLOAT: u32 = 9
+pub const A_FULLSCREEN: u32 = 10
+pub const A_NARROW: u32 = 11
+pub const A_WIDEN: u32 = 12
+pub const A_QUIT: u32 = 13
+pub const A_NEXT_SCREEN: u32 = 14
+pub const A_TERMINAL: u32 = 15
+pub const A_RELOAD: u32 = 16
+
+pub const MOD_SHIFT: u32 = 1
+pub const MOD_CTRL: u32 = 4
+pub const MOD_ALT: u32 = 8
+pub const MOD_LOGO: u32 = 64
+/// Stands for `mod` until it is known which key that is.
+pub const MOD_MAIN: u32 = 0x100
+
+pub const DEFAULT_CONFIG: str = "# The key that `mod` means: super or alt.\nmod super\n\ngap 8\nborder 2\nborder_focused #cba6f7\nborder_unfocused #45475a\n# Width of the master window, in percent.\nratio 55\n\n# terminal foot\n# launcher fuzzel\n# Run once, at startup.\n# exec swaybg -i ~/wallpaper.jpg\n\n# keyboard_layout us\n# keyboard_variant\n# keyboard_options caps:escape\nrepeat_rate 35\nrepeat_delay 300\ntap on\nnatural_scroll on\n\nbind mod+Return terminal\nbind mod+d launcher\nbind mod+q close\nbind mod+j focus_next\nbind mod+k focus_previous\nbind mod+shift+Return promote\nbind mod+shift+space float\nbind mod+f fullscreen\nbind mod+h narrow\nbind mod+l widen\nbind mod+period next_screen\nbind mod+shift+r reload\nbind mod+shift+e quit\n# bind mod+p spawn grim\n"
+
+pub struct Bind {
+    mods: u32
+    /// An XKB key name, such as `Return`, `period` or `XF86AudioMute`.
+    key: str
+    action: u32
+    arg: u32 = 0
+    command: str = ""
+}
+
+pub struct Settings {
+    modifier: u32 = 64
+    gap: i32 = 8
+    border: i32 = 2
+    focused: u32 = 0xcba6f7
+    unfocused: u32 = 0x45475a
+    ratio: i32 = 550
+    terminal: str = ""
+    launcher: str = ""
+    exec: Vec<str> = []
+    keyboard_layout: str = ""
+    keyboard_variant: str = ""
+    keyboard_options: str = ""
+    repeat_rate: i32 = 35
+    repeat_delay: i32 = 300
+    tap: bool = true
+    natural_scroll: bool = true
+    binds: Vec<Bind> = []
+}
+
+fn number(s: str, min: u64, max: u64) -> Option<i32> {
+    let n = std.num.parse_u64(s) ?? (max + 1)
+    if n >= min && n <= max { .Some(n.to_u32().to_i32()) } else { .None }
+}
+
+/// `#rrggbb`.
+fn colour(s: str) -> Option<u32> {
+    if s.len() != 7 || !s.starts_with("#") { return .None }
+    let v: u32 = 0
+    for i in 1..7u64 {
+        let b = s.byte(i).to_u32()
+        let d = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { return .None }
+        v = v * 16 + d
+    }
+    .Some(v)
+}
+
+fn switch(s: str) -> Option<bool> {
+    match s {
+        "on" => .Some(true),
+        "off" => .Some(false),
+        _ => .None,
+    }
+}
+
+fn action_of(name: str) -> Option<u32> {
+    match name {
+        "spawn" => .Some(A_SPAWN),
+        "terminal" => .Some(A_TERMINAL),
+        "launcher" => .Some(A_LAUNCHER),
+        "close" => .Some(A_CLOSE),
+        "focus_next" => .Some(A_FOCUS_NEXT),
+        "focus_previous" => .Some(A_FOCUS_PREVIOUS),
+        "promote" => .Some(A_PROMOTE),
+        "view" => .Some(A_VIEW),
+        "send" => .Some(A_SEND),
+        "float" => .Some(A_FLOAT),
+        "fullscreen" => .Some(A_FULLSCREEN),
+        "narrow" => .Some(A_NARROW),
+        "widen" => .Some(A_WIDEN),
+        "next_screen" => .Some(A_NEXT_SCREEN),
+        "reload" => .Some(A_RELOAD),
+        "quit" => .Some(A_QUIT),
+        _ => .None,
+    }
+}
+
+/// The word before the first space, and what follows it.
+fn first_word(line: str) -> (str, str) {
+    for i in 0..line.len() {
+        if line.byte(i) != 32 && line.byte(i) != 9 { continue }
+        let head: str = line[0..i]
+        let rest: str = line[i..]
+        return (head.clone(), rest.trim().clone())
+    }
+    (line.clone(), "")
+}
+
+/// `mod+shift+Return`: the modifiers, then one key.
+fn parse_keys(s: str) -> Option<(u32, str)> {
+    let parts = s.split("+")
+    if parts.is_empty() { return .None }
+    let mods: u32 = 0
+    for i in 0..parts.len() - 1 {
+        match parts[i] {
+            "mod" => mods |= MOD_MAIN,
+            "shift" => mods |= MOD_SHIFT,
+            "ctrl" => mods |= MOD_CTRL,
+            "alt" => mods |= MOD_ALT,
+            "super" => mods |= MOD_LOGO,
+            _ => return .None,
+        }
+    }
+    let key = parts[parts.len() - 1].clone()
+    if key.is_empty() { .None } else { .Some((mods, key)) }
+}
+
+/// A later line for the same keys replaces the earlier one.
+fn Settings.unbind(mut s: Settings, mods: u32, key: str) {
+    s.binds.retain { b => b.mods != mods || b.key != key }
+}
+
+fn Settings.apply_line(mut s: Settings, line: str) -> bool {
+    let (name, value) = first_word(line)
+    match name {
+        "mod" => {
+            s.modifier = match value {
+                "super" => MOD_LOGO,
+                "alt" => MOD_ALT,
+                _ => return false,
+            }
+        }
+        "gap" => {
+            let .Some(n) = number(value, 0, 200) else { return false }
+            s.gap = n
+        }
+        "border" => {
+            let .Some(n) = number(value, 0, 20) else { return false }
+            s.border = n
+        }
+        "border_focused" => {
+            let .Some(c) = colour(value) else { return false }
+            s.focused = c
+        }
+        "border_unfocused" => {
+            let .Some(c) = colour(value) else { return false }
+            s.unfocused = c
+        }
+        "ratio" => {
+            let .Some(n) = number(value, 15, 85) else { return false }
+            s.ratio = n * 10
+        }
+        "terminal" => s.terminal = value.clone(),
+        "launcher" => s.launcher = value.clone(),
+        "exec" => {
+            if value.is_empty() { return false }
+            s.exec.push(value.clone())
+        }
+        "keyboard_layout" => s.keyboard_layout = value.clone(),
+        "keyboard_variant" => s.keyboard_variant = value.clone(),
+        "keyboard_options" => s.keyboard_options = value.clone(),
+        "repeat_rate" => {
+            let .Some(n) = number(value, 0, 200) else { return false }
+            s.repeat_rate = n
+        }
+        "repeat_delay" => {
+            let .Some(n) = number(value, 50, 5000) else { return false }
+            s.repeat_delay = n
+        }
+        "tap" => {
+            let .Some(on) = switch(value) else { return false }
+            s.tap = on
+        }
+        "natural_scroll" => {
+            let .Some(on) = switch(value) else { return false }
+            s.natural_scroll = on
+        }
+        "unbind" => {
+            let .Some((mods, key)) = parse_keys(value) else { return false }
+            s.unbind(mods, key)
+        }
+        "bind" => {
+            let (keys, what) = first_word(value)
+            let .Some((mods, key)) = parse_keys(keys) else { return false }
+            let (verb, rest) = first_word(what)
+            let .Some(action) = action_of(verb) else { return false }
+            let arg: u32 = 0
+            if action == A_VIEW || action == A_SEND {
+                let .Some(n) = number(rest, 1, 9) else { return false }
+                arg = n.to_u32()
+            } else if action == A_SPAWN {
+                if rest.is_empty() { return false }
+            } else if !rest.is_empty() {
+                return false
+            }
+            s.unbind(mods, key)
+            s.binds.push(Bind { mods, key, action, arg, command: rest })
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Applies each line, answering with the numbers of those that made no sense.
+fn Settings.read(mut s: Settings, text: str) -> Vec<u64> {
+    let bad: Vec<u64> = []
+    let number: u64 = 0
+    for raw in text.split("\n") {
+        number += 1
+        let line: str = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if !s.apply_line(line) { bad.push(number) }
+    }
+    bad
+}
+
+/// The built-in settings, with the user's file on top.
+pub fn parse_settings(text: str) -> (Settings, Vec<u64>) {
+    let settings = Settings {}
+    let _ = settings.read(DEFAULT_CONFIG)
+    // Workspaces 1 to 9, too repetitive to list.
+    let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    let workspace: u32 = 1
+    for digit in digits {
+        settings.binds.push(Bind { mods: MOD_MAIN, key: digit.clone(), action: A_VIEW, arg: workspace })
+        settings.binds.push(Bind { mods: MOD_MAIN | MOD_SHIFT, key: digit.clone(), action: A_SEND, arg: workspace })
+        workspace += 1
+    }
+    let bad = settings.read(text)
+    (settings, bad)
+}

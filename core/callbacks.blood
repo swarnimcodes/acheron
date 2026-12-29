@@ -1,0 +1,309 @@
+/// The one function wlroots calls. It does what cannot wait and queues the rest.
+namespace acheron
+
+const T_NEW_OUTPUT: u64 = 1
+const T_NEW_INPUT: u64 = 2
+const T_FRAME: u64 = 3
+const T_REQUEST_STATE: u64 = 4
+const T_OUTPUT_DESTROY: u64 = 5
+const T_KEY: u64 = 6
+const T_MODIFIERS: u64 = 7
+const T_INPUT_DESTROY: u64 = 8
+const T_MOTION: u64 = 9
+const T_MOTION_ABSOLUTE: u64 = 10
+const T_BUTTON: u64 = 11
+const T_AXIS: u64 = 12
+const T_POINTER_FRAME: u64 = 13
+const T_SET_CURSOR: u64 = 14
+const T_SET_SELECTION: u64 = 15
+const T_SET_PRIMARY: u64 = 16
+const T_REQUEST_DRAG: u64 = 17
+const T_START_DRAG: u64 = 18
+const T_SET_SHAPE: u64 = 19
+const T_NEW_VKBD: u64 = 20
+const T_NEW_VPTR: u64 = 21
+const T_NEW_TOPLEVEL: u64 = 22
+const T_NEW_POPUP: u64 = 23
+const T_NEW_LAYER: u64 = 24
+const T_NEW_DECORATION: u64 = 25
+const T_MAP: u64 = 26
+const T_UNMAP: u64 = 27
+const T_COMMIT: u64 = 28
+const T_DESTROY: u64 = 29
+const T_REQ_FULLSCREEN: u64 = 30
+const T_REQ_MAXIMIZE: u64 = 31
+const T_REQ_MOVE: u64 = 32
+const T_REQ_RESIZE: u64 = 33
+const T_POPUP_COMMIT: u64 = 34
+const T_POPUP_DESTROY: u64 = 35
+const T_LAYER_COMMIT: u64 = 36
+const T_LAYER_MAP: u64 = 37
+const T_LAYER_UNMAP: u64 = 38
+const T_LAYER_DESTROY: u64 = 39
+const T_LAYER_POPUP: u64 = 40
+const T_DECO_MODE: u64 = 41
+const T_DECO_DESTROY: u64 = 42
+const T_DRAG_ICON_DESTROY: u64 = 43
+const T_NEW_LOCK: u64 = 44
+const T_LOCK_SURFACE: u64 = 45
+const T_UNLOCK: u64 = 46
+const T_LOCK_DESTROY: u64 = 47
+const T_LOCK_MAP: u64 = 48
+const T_LOCK_SURFACE_DESTROY: u64 = 49
+const T_OUTPUT_APPLY: u64 = 50
+const T_OUTPUT_TEST: u64 = 51
+const T_NEW_INHIBITOR: u64 = 52
+const T_INHIBITOR_DESTROY: u64 = 53
+const T_ACTIVATE: u64 = 54
+const T_NEW_X: u64 = 55
+const T_X_DESTROY: u64 = 56
+const T_X_ASSOCIATE: u64 = 57
+const T_X_DISSOCIATE: u64 = 58
+const T_X_CONFIGURE: u64 = 59
+const T_X_FULLSCREEN: u64 = 60
+const T_X_ACTIVATE: u64 = 61
+const T_X_GEOMETRY: u64 = 62
+const T_X_MAP: u64 = 63
+const T_X_UNMAP: u64 = 64
+const T_NEW_CONSTRAINT: u64 = 65
+const T_CONSTRAINT_DESTROY: u64 = 66
+
+@c_fn("ac_on_signal")
+fn on_signal(listener: u64, data: u64) {
+    provide { std.Unsafe } {
+        provide { Li, Libc, Wl, Wlr, Xk } { dispatch(listener, data) }
+    }
+}
+
+fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe } {
+    let tag = get_u64(listener + L_TAG)
+    let record = get_u64(listener + L_RECORD)
+    let server = get_u64(record + R_SERVER)
+    // Ordered by how often each fires.
+    if tag == T_MOTION {
+        on_motion(server, data)
+    } else if tag == T_POINTER_FRAME {
+        Wlr.seat_pointer_notify_frame(get_u64(server + S_SEAT))
+    } else if tag == T_FRAME {
+        on_frame(server, record)
+    } else if tag == T_KEY {
+        on_key(server, record, data)
+    } else if tag == T_MODIFIERS {
+        on_modifiers(server, record)
+    } else if tag == T_COMMIT {
+        on_view_commit(record)
+    } else if tag == T_MOTION_ABSOLUTE {
+        on_motion_absolute(server, data)
+    } else if tag == T_BUTTON {
+        on_button(server, data)
+    } else if tag == T_AXIS {
+        on_axis(server, data)
+    } else if tag == T_SET_CURSOR {
+        on_set_cursor(server, data)
+    } else if tag == T_SET_SHAPE {
+        on_set_shape(server, data)
+    } else if tag == T_LAYER_COMMIT {
+        on_layer_commit(server, record)
+    } else if tag == T_POPUP_COMMIT {
+        on_popup_commit(record)
+    } else if tag == T_MAP {
+        set_u64(record + R_MAPPED, 1)
+        push_event(server, Event { kind: E_VIEW_MAP, record })
+    } else if tag == T_UNMAP {
+        set_u64(record + R_MAPPED, 0)
+        if get_u64(server + S_GRAB_RECORD) == record { set_u64(server + S_GRAB_MODE, GRAB_NONE) }
+        push_event(server, Event { kind: E_VIEW_UNMAP, record })
+    } else if tag == T_LAYER_MAP || tag == T_LAYER_UNMAP {
+        set_u64(record + R_MAPPED, if tag == T_LAYER_MAP { 1u64 } else { 0u64 })
+        push_event(server, Event { kind: E_LAYER_CHANGED, record })
+    } else if tag == T_REQUEST_STATE {
+        let _ = Wlr.output_commit_state(get_u64(record + R_PTR), get_u64(data + REQUEST_STATE_STATE))
+        push_event(server, Event { kind: E_OUTPUT_CHANGED, record })
+    } else if tag == T_NEW_TOPLEVEL {
+        on_new_toplevel(server, data)
+    } else if tag == T_NEW_POPUP {
+        on_new_popup(server, data)
+    } else if tag == T_NEW_LAYER {
+        on_new_layer(server, data)
+    } else if tag == T_NEW_DECORATION {
+        on_new_decoration(server, data)
+    } else if tag == T_LAYER_POPUP {
+        on_layer_popup(record, data)
+    } else if tag == T_DECO_MODE {
+        on_decoration_mode(record)
+    } else if tag == T_NEW_OUTPUT {
+        on_new_output(server, data)
+    } else if tag == T_NEW_INPUT {
+        on_new_input(server, data)
+    } else if tag == T_NEW_VKBD {
+        // It brings its own keymap.
+        add_keyboard(server, data + VKBD_KEYBOARD)
+    } else if tag == T_NEW_VPTR {
+        add_pointer(server, get_u64(data + VPTR_NEW_POINTER) + VPTR_POINTER)
+    } else if tag == T_SET_SELECTION {
+        Wlr.seat_set_selection(get_u64(server + S_SEAT), get_u64(data + SELECTION_SOURCE), get_u32(data + SELECTION_SERIAL))
+    } else if tag == T_SET_PRIMARY {
+        Wlr.seat_set_primary_selection(get_u64(server + S_SEAT), get_u64(data + PRIMARY_SOURCE), get_u32(data + PRIMARY_SERIAL))
+    } else if tag == T_REQUEST_DRAG {
+        on_request_drag(server, data)
+    } else if tag == T_START_DRAG {
+        on_start_drag(server, data)
+    } else if tag == T_DRAG_ICON_DESTROY {
+        set_u64(server + S_DRAG_ICON, 0)
+        retire(record)
+    } else if tag == T_REQ_FULLSCREEN {
+        push_event(server, Event { kind: E_FULLSCREEN, record, a: get_u8(get_u64(record + R_PTR) + TOPLEVEL_REQUESTED_FULLSCREEN).to_u64() })
+    } else if tag == T_REQ_MAXIMIZE {
+        // Tiled windows already fill their place; the protocol still wants an answer.
+        let base = get_u64(get_u64(record + R_PTR) + TOPLEVEL_BASE)
+        if get_u8(base + XDG_SURFACE_INITIALIZED) != 0 {
+            let _ = Wlr.xdg_surface_schedule_configure(base)
+        }
+    } else if (tag == T_REQ_MOVE || tag == T_REQ_RESIZE) && get_u64(get_u64(server + S_SEAT) + SEAT_POINTER_BUTTONS) == 0 {
+    } else if tag == T_REQ_MOVE {
+        push_event(server, Event { kind: E_REQUEST_GRAB, record, a: GRAB_MOVE })
+    } else if tag == T_REQ_RESIZE {
+        // The event is { toplevel, seat, serial, edges }.
+        push_event(server, Event { kind: E_REQUEST_GRAB, record, a: GRAB_RESIZE, b: get_u32(data + 20).to_u64() })
+    } else if tag == T_NEW_X {
+        on_new_x_surface(server, data)
+    } else if tag == T_X_ASSOCIATE {
+        on_x_associate(server, record)
+    } else if tag == T_X_DISSOCIATE {
+        on_x_dissociate(record)
+    } else if tag == T_X_MAP {
+        on_x_map(server, get_u64(record + R_EXTRA))
+    } else if tag == T_X_UNMAP {
+        on_x_unmap(server, get_u64(record + R_EXTRA))
+    } else if tag == T_X_CONFIGURE {
+        on_x_configure(record, data)
+    } else if tag == T_X_GEOMETRY {
+        on_x_geometry(record)
+    } else if tag == T_X_FULLSCREEN {
+        push_event(server, Event { kind: E_FULLSCREEN, record, a: get_u8(get_u64(record + R_PTR) + X_FULLSCREEN).to_u64() })
+    } else if tag == T_X_ACTIVATE {
+        push_event(server, Event { kind: E_ACTIVATE, record })
+    } else if tag == T_X_DESTROY {
+        on_x_dissociate(record)
+        retire(record)
+    } else if tag == T_NEW_CONSTRAINT {
+        let held = new_record(server, KIND_CONSTRAINT, data)
+        listen(held, data + CONSTRAINT_EV_DESTROY, T_CONSTRAINT_DESTROY)
+    } else if tag == T_CONSTRAINT_DESTROY {
+        if get_u64(server + S_CONSTRAINT) == get_u64(record + R_PTR) { set_u64(server + S_CONSTRAINT, 0) }
+        retire(record)
+    } else if tag == T_NEW_LOCK {
+        on_new_lock(server, data)
+    } else if tag == T_LOCK_SURFACE {
+        on_new_lock_surface(server, data)
+    } else if tag == T_UNLOCK {
+        on_unlock(server)
+    } else if tag == T_LOCK_DESTROY {
+        on_lock_destroy(server, record)
+    } else if tag == T_LOCK_MAP {
+        push_event(server, Event { kind: E_LOCK_CHANGED, record: 0 })
+    } else if tag == T_OUTPUT_APPLY || tag == T_OUTPUT_TEST {
+        on_output_configuration(server, data, tag == T_OUTPUT_TEST)
+    } else if tag == T_NEW_INHIBITOR {
+        on_new_inhibitor(server, data)
+    } else if tag == T_INHIBITOR_DESTROY {
+        on_inhibitor_destroy(server, record)
+    } else if tag == T_ACTIVATE {
+        on_request_activate(server, data)
+    } else if tag == T_DECO_DESTROY {
+        let view = get_u64(record + R_EXTRA)
+        if view != 0 && get_u64(view + R_ALIVE) == 1 { set_u64(view + R_DATA, 0) }
+        retire(record)
+    } else if tag == T_DESTROY || tag == T_POPUP_DESTROY || tag == T_LOCK_SURFACE_DESTROY || tag == T_LAYER_DESTROY || tag == T_OUTPUT_DESTROY || tag == T_INPUT_DESTROY {
+        if get_u64(server + S_GRAB_RECORD) == record { set_u64(server + S_GRAB_MODE, GRAB_NONE) }
+        retire(record)
+    }
+}
+
+/// Draws what changed. wlroots skips the work when nothing did.
+fn on_frame(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe } {
+    let scene_output = get_u64(record + R_EXTRA)
+    if scene_output == 0 { return }
+    let _ = Wlr.scene_output_commit(scene_output, 0)
+    let now = server + S_SCRATCH
+    // CLOCK_MONOTONIC
+    let _ = Libc.clock_gettime(1, now)
+    Wlr.scene_output_send_frame_done(scene_output, now)
+}
+
+fn on_new_output(server: u64, output: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    if !Wlr.output_init_render(output, get_u64(server + S_ALLOCATOR), get_u64(server + S_RENDERER)) { return }
+    let state = alloc(OUTPUT_STATE_SIZE)
+    Wlr.output_state_init(state)
+    Wlr.output_state_set_enabled(state, true)
+    let mode = Wlr.output_preferred_mode(output)
+    if mode != 0 { Wlr.output_state_set_mode(state, mode) }
+    let _ = Wlr.output_commit_state(output, state)
+    Wlr.output_state_finish(state)
+    Libc.free(state)
+    let record = new_record(server, KIND_OUTPUT, output)
+    listen(record, output + OUTPUT_EV_FRAME, T_FRAME)
+    listen(record, output + OUTPUT_EV_REQUEST_STATE, T_REQUEST_STATE)
+    listen(record, output + OUTPUT_EV_DESTROY, T_OUTPUT_DESTROY)
+    let placed = Wlr.output_layout_add_auto(get_u64(server + S_LAYOUT), output)
+    let scene_output = Wlr.scene_output_create(get_u64(server + S_SCENE), output)
+    Wlr.scene_output_layout_add(get_u64(server + S_SCENE_LAYOUT), placed, scene_output)
+    set_u64(record + R_EXTRA, scene_output)
+    set_u64(output + OUTPUT_DATA, scene_output)
+    push_event(server, Event { kind: E_OUTPUT_NEW, record })
+}
+
+fn add_keyboard(server: u64, keyboard: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_INPUT, keyboard)
+    listen(record, keyboard + KEYBOARD_EV_KEY, T_KEY)
+    listen(record, keyboard + KEYBOARD_EV_MODIFIERS, T_MODIFIERS)
+    // The input device is the keyboard's first field.
+    listen(record, keyboard + INPUT_EV_DESTROY, T_INPUT_DESTROY)
+    Wlr.seat_set_keyboard(get_u64(server + S_SEAT), keyboard)
+}
+
+fn add_pointer(server: u64, device: u64) needs { Wlr, std.Unsafe } {
+    Wlr.cursor_attach_input_device(get_u64(server + S_CURSOR), device)
+}
+
+fn on_new_input(server: u64, device: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe } {
+    let kind = get_u32(device + INPUT_TYPE)
+    if kind == INPUT_KEYBOARD {
+        let keyboard = Wlr.keyboard_from_input_device(device)
+        // Configured at once, before a key can arrive.
+        configure_keyboard(server, keyboard)
+        add_keyboard(server, keyboard)
+        let record = new_record(server, KIND_INPUT, keyboard)
+        listen(record, keyboard + INPUT_EV_DESTROY, T_INPUT_DESTROY)
+        push_event(server, Event { kind: E_KEYBOARD_NEW, record })
+    } else if kind == INPUT_POINTER {
+        add_pointer(server, device)
+        let record = new_record(server, KIND_INPUT, device)
+        listen(record, device + INPUT_EV_DESTROY, T_INPUT_DESTROY)
+        push_event(server, Event { kind: E_POINTER_NEW, record })
+    }
+}
+
+fn on_request_drag(server: u64, event: u64) needs { Wlr, std.Unsafe } {
+    let seat = get_u64(server + S_SEAT)
+    let drag = get_u64(event + DRAG_REQUEST_DRAG)
+    let serial = get_u32(event + DRAG_REQUEST_SERIAL)
+    if Wlr.seat_validate_pointer_grab(seat, get_u64(event + DRAG_REQUEST_ORIGIN), serial) {
+        Wlr.seat_start_pointer_drag(seat, drag, serial)
+        return
+    }
+    let source = get_u64(drag + DRAG_SOURCE)
+    if source != 0 { Wlr.data_source_destroy(source) }
+}
+
+fn on_start_drag(server: u64, drag: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let icon = get_u64(drag + DRAG_ICON)
+    if icon == 0 { return }
+    let tree = Wlr.scene_drag_icon_create(tree_of(server, TREE_DRAG), icon)
+    set_u64(server + S_DRAG_ICON, tree + TREE_NODE)
+    let cursor = get_u64(server + S_CURSOR)
+    Wlr.node_set_position(tree + TREE_NODE, get_f64(cursor + CURSOR_X).to_i32(), get_f64(cursor + CURSOR_Y).to_i32())
+    // Its tree goes when the drag does, so only the pointer to it has to be forgotten.
+    let record = new_record(server, KIND_SERVER, drag)
+    listen(record, tree + TREE_NODE + NODE_EV_DESTROY, T_DRAG_ICON_DESTROY)
+}

@@ -1,0 +1,265 @@
+/// What callbacks share. wlroots calls Blood with only a pointer, so everything a callback
+/// needs is in C memory: one server block, a record for each object, and a listener for each
+/// signal. The main loop keeps its own state in ordinary Blood.
+namespace acheron
+
+// The server block: byte offsets.
+pub const S_DISPLAY: u64 = 0
+pub const S_BACKEND: u64 = 8
+pub const S_RENDERER: u64 = 16
+pub const S_ALLOCATOR: u64 = 24
+pub const S_SCENE: u64 = 32
+pub const S_SCENE_LAYOUT: u64 = 40
+pub const S_LAYOUT: u64 = 48
+pub const S_CURSOR: u64 = 56
+pub const S_XCURSOR: u64 = 64
+pub const S_SEAT: u64 = 72
+pub const S_SESSION: u64 = 80
+pub const S_QUEUE: u64 = 88
+pub const S_QUEUE_LEN: u64 = 96
+pub const S_QUEUE_CAP: u64 = 104
+pub const S_BINDINGS: u64 = 112
+pub const S_BINDINGS_LEN: u64 = 120
+pub const S_GRAB_MODE: u64 = 128
+pub const S_GRAB_RECORD: u64 = 136
+pub const S_GRAB_X: u64 = 144
+pub const S_GRAB_Y: u64 = 152
+pub const S_GRAB_BOX: u64 = 160
+pub const S_GRAB_EDGES: u64 = 176
+pub const S_DRAG_ICON: u64 = 184
+pub const S_MOD: u64 = 192
+/// Sixty-four bytes for C to write results into.
+pub const S_SCRATCH: u64 = 200
+/// One bit for each key whose press was taken by a binding, so that its release is too.
+pub const S_TAKEN: u64 = 264
+pub const TAKEN_WORDS: u64 = 16
+/// The scene's layers, bottom first.
+pub const S_TREES: u64 = 392
+pub const TREE_BACKGROUND: u64 = 0
+pub const TREE_BOTTOM: u64 = 1
+pub const TREE_TILED: u64 = 2
+pub const TREE_FLOATING: u64 = 3
+pub const TREE_TOP: u64 = 4
+pub const TREE_FULLSCREEN: u64 = 5
+pub const TREE_OVERLAY: u64 = 6
+pub const TREE_DRAG: u64 = 7
+pub const TREE_LOCK: u64 = 8
+pub const TREES: u64 = 9
+/// Set to leave the main loop.
+pub const S_QUIT: u64 = 464
+/// The record of the listeners that last as long as the compositor.
+pub const S_RECORD: u64 = 472
+pub const S_LOCKED: u64 = 480
+/// The record of the program holding the lock, or zero if none is.
+pub const S_LOCK: u64 = 488
+pub const S_LOCK_BACKDROP: u64 = 496
+pub const S_IDLE: u64 = 504
+pub const S_INHIBITORS: u64 = 512
+pub const S_RELATIVE: u64 = 520
+pub const S_OUTPUT_MANAGER: u64 = 528
+/// Pointer constraints, and the one in force.
+pub const S_CONSTRAINTS: u64 = 536
+pub const S_CONSTRAINT: u64 = 544
+pub const S_XWAYLAND: u64 = 552
+/// The keys reported as held to a window taking the keyboard: WLR_KEYBOARD_KEYS_CAP of them.
+pub const S_ENTER: u64 = 560
+/// Settings callbacks read.
+pub const S_BORDER: u64 = 696
+pub const S_TAP: u64 = 704
+pub const S_NATURAL: u64 = 712
+pub const S_REPEAT_RATE: u64 = 720
+pub const S_REPEAT_DELAY: u64 = 728
+/// The configured keyboard names as C strings, zero where unset.
+pub const S_XKB_LAYOUT: u64 = 736
+pub const S_XKB_VARIANT: u64 = 744
+pub const S_XKB_OPTIONS: u64 = 752
+/// Set when running in a window on another compositor.
+pub const S_NESTED: u64 = 760
+pub const SERVER_SIZE: u64 = 768
+
+pub const GRAB_NONE: u64 = 0
+pub const GRAB_MOVE: u64 = 1
+pub const GRAB_RESIZE: u64 = 2
+
+// A record: byte offsets. It outlives its object until the main loop has seen it die.
+pub const R_KIND: u64 = 0
+pub const R_ALIVE: u64 = 8
+/// The wlroots object.
+pub const R_PTR: u64 = 16
+/// The scene tree, for what is drawn.
+pub const R_TREE: u64 = 24
+/// A view's surface tree, an output's scene output, or a layer's scene helper.
+pub const R_EXTRA: u64 = 32
+pub const R_LISTENERS: u64 = 40
+pub const R_SERVER: u64 = 48
+pub const R_MAPPED: u64 = 56
+/// The floating position and size of a view, as four `i32`.
+pub const R_BOX: u64 = 64
+/// A view's four border rectangles.
+pub const R_RECTS: u64 = 80
+pub const R_DATA: u64 = 112
+/// Set on a view that is an X11 window.
+pub const R_X11: u64 = 120
+pub const RECORD_SIZE: u64 = 128
+
+pub const KIND_SERVER: u64 = 1
+pub const KIND_OUTPUT: u64 = 2
+pub const KIND_INPUT: u64 = 3
+pub const KIND_VIEW: u64 = 4
+pub const KIND_POPUP: u64 = 5
+pub const KIND_LAYER: u64 = 6
+pub const KIND_DECORATION: u64 = 7
+pub const KIND_LOCK: u64 = 8
+pub const KIND_LOCK_SURFACE: u64 = 9
+pub const KIND_INHIBITOR: u64 = 10
+/// The listeners on an X11 window's surface, which it has only for a while.
+pub const KIND_X_SURFACE: u64 = 11
+pub const KIND_CONSTRAINT: u64 = 12
+
+// A listener block: a `wl_listener` (link and function), then what it is for.
+const L_NOTIFY: u64 = 16
+const L_TAG: u64 = 24
+const L_RECORD: u64 = 32
+const L_NEXT_OWNED: u64 = 40
+const LISTENER_SIZE: u64 = 48
+
+/// Something for the main loop to act on.
+@derive(Copy, Eq, Show)
+pub struct Event {
+    kind: u64
+    record: u64
+    a: u64 = 0
+    b: u64 = 0
+}
+
+pub const E_VIEW_NEW: u64 = 1
+pub const E_VIEW_MAP: u64 = 2
+pub const E_VIEW_UNMAP: u64 = 3
+pub const E_DESTROYED: u64 = 4
+pub const E_FULLSCREEN: u64 = 5
+pub const E_REQUEST_GRAB: u64 = 6
+pub const E_OUTPUT_NEW: u64 = 7
+pub const E_OUTPUT_CHANGED: u64 = 8
+pub const E_LAYER_NEW: u64 = 9
+pub const E_LAYER_CHANGED: u64 = 10
+pub const E_FOCUS: u64 = 11
+pub const E_ACTION: u64 = 12
+pub const E_ACTIVATE: u64 = 13
+pub const E_LOCK_SURFACE: u64 = 14
+pub const E_LOCK_CHANGED: u64 = 15
+pub const E_KEYBOARD_NEW: u64 = 16
+pub const E_POINTER_NEW: u64 = 17
+pub const E_RELOAD: u64 = 18
+
+const EVENT_SIZE: u64 = 32
+
+fn push_event(server: u64, event: Event) needs { Libc, std.Unsafe } {
+    let len = get_u64(server + S_QUEUE_LEN)
+    let cap = get_u64(server + S_QUEUE_CAP)
+    if len == cap {
+        let bigger = cap * 2
+        let grown = Libc.realloc(get_u64(server + S_QUEUE), bigger * EVENT_SIZE)
+        assert grown != 0
+        set_u64(server + S_QUEUE, grown)
+        set_u64(server + S_QUEUE_CAP, bigger)
+    }
+    let at = get_u64(server + S_QUEUE) + len * EVENT_SIZE
+    set_u64(at, event.kind)
+    set_u64(at + 8, event.record)
+    set_u64(at + 16, event.a)
+    set_u64(at + 24, event.b)
+    set_u64(server + S_QUEUE_LEN, len + 1)
+}
+
+/// Moves what has queued up into `out`, oldest first.
+fn take_events(server: u64, mut out: Vec<Event>) needs { std.Unsafe } {
+    let queue = get_u64(server + S_QUEUE)
+    for i in 0..get_u64(server + S_QUEUE_LEN) {
+        let at = queue + i * EVENT_SIZE
+        out.push(Event { kind: get_u64(at), record: get_u64(at + 8), a: get_u64(at + 16), b: get_u64(at + 24) })
+    }
+    set_u64(server + S_QUEUE_LEN, 0)
+}
+
+fn new_record(server: u64, kind: u64, object: u64) -> u64 needs { Libc, std.Unsafe } {
+    let record = alloc(RECORD_SIZE)
+    set_u64(record + R_KIND, kind)
+    set_u64(record + R_ALIVE, 1)
+    set_u64(record + R_PTR, object)
+    set_u64(record + R_SERVER, server)
+    record
+}
+
+/// Calls `on_signal` with `tag` whenever `signal` (a `wl_signal`) fires, for as long as
+/// `record` lives.
+fn listen(record: u64, signal: u64, tag: u64) needs { Libc, Wl, std.Unsafe } {
+    let block = alloc(LISTENER_SIZE)
+    set_u64(block + L_NOTIFY, Libc.on_signal_address().raw())
+    set_u64(block + L_TAG, tag)
+    set_u64(block + L_RECORD, record)
+    set_u64(block + L_NEXT_OWNED, get_u64(record + R_LISTENERS))
+    set_u64(record + R_LISTENERS, block)
+    // A signal is a list head, and its first field points at the last listener.
+    Wl.list_insert(get_u64(signal), block)
+}
+
+/// wlroots requires every listener gone before an object is destroyed.
+fn unlisten(record: u64) needs { Libc, Wl, std.Unsafe } {
+    let block = get_u64(record + R_LISTENERS)
+    while block != 0 {
+        let next = get_u64(block + L_NEXT_OWNED)
+        Wl.list_remove(block)
+        Libc.free(block)
+        block = next
+    }
+    set_u64(record + R_LISTENERS, 0)
+}
+
+/// Marks a record dead and tells the main loop, which frees it.
+fn retire(record: u64) needs { Libc, Wl, std.Unsafe } {
+    unlisten(record)
+    set_u64(record + R_ALIVE, 0)
+    push_event(get_u64(record + R_SERVER), Event { kind: E_DESTROYED, record })
+}
+
+fn tree_of(server: u64, layer: u64) -> u64 needs { std.Unsafe } {
+    get_u64(server + S_TREES + layer * 8)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Box {
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+}
+
+fn get_box(at: u64) -> Box needs { std.Unsafe } {
+    Box { x: get_i32(at), y: get_i32(at + 4), w: get_i32(at + 8), h: get_i32(at + 12) }
+}
+
+fn set_box(at: u64, b: Box) needs { std.Unsafe } {
+    set_i32(at, b.x)
+    set_i32(at + 4, b.y)
+    set_i32(at + 8, b.w)
+    set_i32(at + 12, b.h)
+}
+
+/// The scene output drawing `output`: kept in the output's own `data` field.
+fn scene_output_of(_server: u64, output: u64) -> u64 needs { std.Unsafe } {
+    get_u64(output + OUTPUT_DATA)
+}
+
+/// A NUL-terminated C string, or empty.
+fn get_str(at: u64) -> str needs { std.Unsafe } {
+    if at == 0 { return "" }
+    let bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < 4096 {
+        let c = get_u8(at + i)
+        if c == 0 { break }
+        bytes.push_byte(c)
+        i += 1
+    }
+    bytes.to_str() ?? ""
+}

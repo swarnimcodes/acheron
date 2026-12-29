@@ -1,0 +1,373 @@
+/// The main loop: takes what the callbacks queued, updates the model and makes the scene
+/// match it.
+namespace acheron
+
+pub struct Compositor {
+    server: u64
+    model: Model
+    views: Vec<u64>
+    outputs: Vec<u64>
+    layers: Vec<u64>
+    lock_surfaces: Vec<u64>
+    /// What each view was last told, by record.
+    told: Map<u64, Place>
+    /// The surface with the keyboard.
+    keyboard_on: u64 = 0
+    /// A layer surface the user clicked that takes keys on demand.
+    clicked_layer: u64 = 0
+    settings: Settings
+    config: str
+    /// Physical devices, which a reload configures again.
+    keyboards: Vec<u64>
+    pointers: Vec<u64>
+}
+
+/// Runs a command without waiting for it.
+fn spawn(command: str) needs { Libc, std.sys.Stdio } {
+    provide { std.mem.Arena } {
+        try {
+            let _ = Libc.system(std.ffi.CStr.from_str("($command) &")?)
+        } catch {
+            std.Malformed => std.sys.Stdio.eprintln("acheron: cannot run a command with a NUL in it"),
+        }
+    }
+}
+
+fn set_colour(at: u64, rgb: u32) needs { std.Unsafe } {
+    for (i, shift) in [(0u64, 16u32), (1, 8), (2, 0)] {
+        set_f32(at + i * 4, ((rgb >> shift) & 0xff).to_f32() / 255.0)
+    }
+    set_f32(at + 12, 1.0)
+}
+
+fn Compositor.output_box(c: Compositor, output: u64) -> Box needs { Wlr, std.Unsafe } {
+    let at = c.server + S_SCRATCH
+    Wlr.output_layout_get_box(get_u64(c.server + S_LAYOUT), output, at)
+    get_box(at)
+}
+
+/// Tells tools such as `wlr-randr` how the outputs are set.
+fn Compositor.publish_outputs(c: Compositor) needs { Wlr, std.Unsafe } {
+    let config = Wlr.output_config_create()
+    for record in c.outputs {
+        let output = get_u64(record + R_PTR)
+        let head = Wlr.output_config_head_create(config, output)
+        let box = c.output_box(output)
+        set_i32(head + HEAD_X, box.x)
+        set_i32(head + HEAD_Y, box.y)
+    }
+    Wlr.output_manager_set(get_u64(c.server + S_OUTPUT_MANAGER), config)
+}
+
+/// Places every layer surface, and takes what panels reserve out of each screen.
+fn Compositor.arrange_layers(mut c: Compositor) needs { Wlr, std.Unsafe } {
+    for record in c.outputs {
+        let output = get_u64(record + R_PTR)
+        let full = c.output_box(output)
+        // Turned off.
+        if full.w == 0 {
+            c.model.remove_screen(record)
+            continue
+        }
+        let at = c.server + S_SCRATCH + 16
+        set_box(at, full)
+        set_box(at + 16, full)
+        // Those that reserve space are placed first.
+        for reserving in [true, false] {
+            for layer in c.layers {
+                let surface = get_u64(layer + R_PTR)
+                if get_u64(layer + R_ALIVE) != 1 || get_u64(surface + LAYER_OUTPUT) != output { continue }
+                if get_u8(surface + LAYER_INITIAL_COMMIT) == 0 && get_u64(layer + R_MAPPED) == 0 { continue }
+                if (get_i32(surface + LAYER_CURRENT_EXCLUSIVE) > 0) != reserving { continue }
+                Wlr.scene_layer_configure(get_u64(layer + R_EXTRA), at, at + 16)
+            }
+        }
+        c.model.set_screen(record, full, get_box(at + 16))
+    }
+    fit_backdrop(c.server)
+    for record in c.lock_surfaces {
+        if get_u64(record + R_ALIVE) == 1 { fit_lock_surface(record) }
+    }
+    c.publish_outputs()
+}
+
+/// The surface that should have the keyboard: a panel that demands it, else the panel the
+/// user clicked, else the focused window.
+fn Compositor.wants_keyboard(c: Compositor) -> u64 needs { std.Unsafe } {
+    if get_u64(c.server + S_LOCKED) != 0 {
+        // Only the lock screen, or nothing.
+        for record in c.lock_surfaces {
+            if get_u64(record + R_ALIVE) != 1 { continue }
+            return get_u64(get_u64(record + R_PTR) + LOCK_SURFACE)
+        }
+        return 0
+    }
+    let n = c.layers.len()
+    for k in 0..n {
+        let layer = c.layers[n - 1 - k]
+        if get_u64(layer + R_ALIVE) != 1 || get_u64(layer + R_MAPPED) == 0 { continue }
+        let surface = get_u64(layer + R_PTR)
+        let wants = get_u32(surface + LAYER_CURRENT_KEYBOARD)
+        if wants == 1 || (wants == 2 && layer == c.clicked_layer) { return get_u64(surface + LAYER_SURFACE) }
+    }
+    let focused = c.model.focused() ?? 0
+    if focused == 0 { return 0 }
+    view_surface(focused)
+}
+
+fn Compositor.focus_keyboard(mut c: Compositor) needs { Wlr, std.Unsafe } {
+    let surface = c.wants_keyboard()
+    if surface == c.keyboard_on { return }
+    c.keyboard_on = surface
+    let seat = get_u64(c.server + S_SEAT)
+    // An open menu holds the keyboard. Focus moving elsewhere closes it.
+    if Wlr.seat_keyboard_has_grab(seat) {
+        Wlr.seat_pointer_end_grab(seat)
+        Wlr.seat_keyboard_end_grab(seat)
+    }
+    if surface == 0 {
+        Wlr.seat_keyboard_notify_clear_focus(seat)
+        return
+    }
+    give_keyboard(c.server, surface)
+}
+
+/// Makes the scene and the clients match the model. Clients are only told what changed.
+fn Compositor.apply(mut c: Compositor) needs { Libc, Wlr, std.Unsafe } {
+    let places = c.model.arrange(c.settings.border)
+    let focused = c.model.focused() ?? 0
+    for p in places {
+        let record = p.id
+        if get_u64(record + R_ALIVE) != 1 { continue }
+        let tree = get_u64(record + R_TREE)
+        if tree == 0 { continue }
+        Wlr.node_set_enabled(tree + TREE_NODE, p.visible)
+        if !p.visible { continue }
+        let layer = if p.fullscreen { TREE_FULLSCREEN } else if p.floating { TREE_FLOATING } else { TREE_TILED }
+        Wlr.node_reparent(tree + TREE_NODE, tree_of(c.server, layer))
+        if record == focused { Wlr.node_raise_to_top(tree + TREE_NODE) }
+        set_box(record + R_BOX, p.box)
+        place_view(record, p.box, !p.fullscreen)
+        if !is_x11(record) { clip_view(record, p.box.w, p.box.h) }
+        let colour = c.server + S_SCRATCH + 48
+        set_colour(colour, if record == focused { c.settings.focused } else { c.settings.unfocused })
+        for i in 0..4u64 {
+            Wlr.scene_rect_set_color(get_u64(record + R_RECTS + i * 8), colour)
+        }
+        let before = (try c.told.get(record)).ok()
+        let fresh = before.is_none()
+        let old = before ?? p
+        if fresh || old.box.w != p.box.w || old.box.h != p.box.h || (is_x11(record) && old.box != p.box) { view_resize(record, p.box) }
+        if fresh || old.fullscreen != p.fullscreen { view_set_fullscreen(record, p.fullscreen) }
+        if !is_x11(record) && (fresh || old.floating != p.floating) {
+            let _ = Wlr.toplevel_set_tiled(get_u64(record + R_PTR), if p.floating { 0u32 } else { 15 })
+        }
+        c.told.insert(record, p)
+    }
+    for record in c.views {
+        if get_u64(record + R_ALIVE) == 1 && c.told.contains(record) { view_set_activated(record, record == focused) }
+    }
+    c.focus_keyboard()
+    // Windows may have moved under a pointer that did not.
+    refresh_pointer(c.server)
+}
+
+/// `bind` is which binding was pressed: its argument and command are read from the settings.
+fn Compositor.act(mut c: Compositor, action: u32, bind: u64) needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    // A reload may have come between the key and here.
+    if bind >= c.settings.binds.len() || c.settings.binds[bind].action != action { return }
+    let arg = c.settings.binds[bind].arg
+    if action == A_SPAWN {
+        spawn(c.settings.binds[bind].command)
+    } else if action == A_TERMINAL {
+        spawn(c.settings.terminal)
+    } else if action == A_LAUNCHER {
+        spawn(c.settings.launcher)
+    } else if action == A_RELOAD {
+        c.reload()
+    } else if action == A_CLOSE {
+        if c.model.focused() is .Some(record) { view_close(record) }
+    } else if action == A_FOCUS_NEXT {
+        c.model.step(false)
+    } else if action == A_FOCUS_PREVIOUS {
+        c.model.step(true)
+    } else if action == A_PROMOTE {
+        c.model.promote()
+    } else if action == A_VIEW {
+        c.model.view(arg)
+    } else if action == A_SEND {
+        c.model.send(arg)
+    } else if action == A_FLOAT {
+        c.model.toggle_floating()
+    } else if action == A_FULLSCREEN {
+        c.model.toggle_fullscreen()
+    } else if action == A_NARROW {
+        c.model.widen(-50)
+    } else if action == A_WIDEN {
+        c.model.widen(50)
+    } else if action == A_NEXT_SCREEN {
+        c.model.next_screen()
+    } else if action == A_QUIT {
+        set_u64(c.server + S_QUIT, 1)
+    }
+}
+
+/// Reads the config file again and puts it into effect. `exec` lines are for startup only.
+fn Compositor.reload(mut c: Compositor) needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let settings = load_settings(c.config)
+    write_settings(c.server, settings)
+    c.model.gap = settings.gap
+    c.model.ratio = settings.ratio
+    c.settings = settings
+    for record in c.keyboards {
+        if get_u64(record + R_ALIVE) == 1 { configure_keyboard(c.server, get_u64(record + R_PTR)) }
+    }
+    for record in c.pointers {
+        if get_u64(record + R_ALIVE) == 1 { configure_libinput(c.server, get_u64(record + R_PTR)) }
+    }
+    // Borders may have changed where nothing else did.
+    c.told = Map.new()
+}
+
+/// Frees a dead record, undoing what it stood for. Answers whether the layout changed.
+fn Compositor.bury(mut c: Compositor, record: u64) -> bool needs { Libc, Wlr, std.Unsafe } {
+    let kind = get_u64(record + R_KIND)
+    let changed = false
+    if kind == KIND_VIEW {
+        c.model.remove(record)
+        c.views.retain { r => r != record }
+        let _ = c.told.remove(record)
+        // The surfaces are gone already; the borders go with the tree.
+        let tree = get_u64(record + R_TREE)
+        if tree != 0 { Wlr.node_destroy(tree + TREE_NODE) }
+        changed = true
+    } else if kind == KIND_OUTPUT {
+        c.outputs.retain { r => r != record }
+        c.model.remove_screen(record)
+        // The window was closed.
+        if c.outputs.is_empty() && get_u64(c.server + S_NESTED) != 0 { set_u64(c.server + S_QUIT, 1) }
+        let output = get_u64(record + R_PTR)
+        for layer in c.layers {
+            let surface = get_u64(layer + R_PTR)
+            if get_u64(layer + R_ALIVE) == 1 && get_u64(surface + LAYER_OUTPUT) == output { Wlr.layer_surface_destroy(surface) }
+        }
+        changed = true
+    } else if kind == KIND_LOCK_SURFACE {
+        c.lock_surfaces.retain { r => r != record }
+        c.keyboard_on = 0
+        changed = true
+    } else if kind == KIND_INPUT {
+        c.keyboards.retain { r => r != record }
+        c.pointers.retain { r => r != record }
+    } else if kind == KIND_LAYER {
+        c.layers.retain { r => r != record }
+        if c.clicked_layer == record { c.clicked_layer = 0 }
+        changed = true
+    }
+    Libc.free(record)
+    changed
+}
+
+/// Answers whether the scene needs to be made to match again.
+fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if e.kind == E_DESTROYED { return c.bury(e.record) }
+    if e.kind == E_LOCK_CHANGED {
+        c.keyboard_on = 0
+        return true
+    }
+    if e.kind == E_ACTION {
+        c.act(e.a.to_u32(), e.b)
+        return true
+    }
+    if e.kind == E_RELOAD {
+        c.reload()
+        return true
+    }
+    // Something that has since died needs nothing more done.
+    if get_u64(e.record + R_ALIVE) != 1 { return false }
+    if e.kind == E_KEYBOARD_NEW {
+        c.keyboards.push(e.record)
+        return false
+    } else if e.kind == E_POINTER_NEW {
+        c.pointers.push(e.record)
+        configure_libinput(c.server, get_u64(e.record + R_PTR))
+        return false
+    }
+    if e.kind == E_VIEW_NEW {
+        c.views.push(e.record)
+        return false
+    }
+    if e.kind == E_VIEW_MAP {
+        // It may have gone again already.
+        if get_u64(e.record + R_MAPPED) == 0 { return false }
+        c.model.add(e.record, floating_size(e.record))
+        if view_wants_fullscreen(e.record) { c.model.set_fullscreen(e.record, true) }
+    } else if e.kind == E_VIEW_UNMAP {
+        c.model.remove(e.record)
+        let _ = c.told.remove(e.record)
+        let tree = get_u64(e.record + R_TREE)
+        if tree != 0 { Wlr.node_set_enabled(tree + TREE_NODE, false) }
+        // The surface may be reused, so it must be focused afresh next time.
+        c.keyboard_on = 0
+    } else if e.kind == E_ACTIVATE {
+        c.model.reveal(e.record)
+    } else if e.kind == E_LOCK_SURFACE {
+        c.lock_surfaces.push(e.record)
+    } else if e.kind == E_FULLSCREEN {
+        c.model.set_fullscreen(e.record, e.a != 0)
+    } else if e.kind == E_FOCUS {
+        if get_u64(e.record + R_KIND) == KIND_VIEW {
+            c.clicked_layer = 0
+            c.model.focus(e.record)
+        } else {
+            c.clicked_layer = e.record
+        }
+    } else if e.kind == E_REQUEST_GRAB {
+        if get_u64(e.record + R_MAPPED) == 0 { return false }
+        c.model.float_at(e.record, get_box(e.record + R_BOX))
+        begin_grab(c.server, e.record, e.a, e.b.to_u32())
+    } else if e.kind == E_OUTPUT_NEW {
+        c.outputs.push(e.record)
+        c.arrange_layers()
+    } else if e.kind == E_OUTPUT_CHANGED {
+        c.arrange_layers()
+    } else if e.kind == E_LAYER_NEW {
+        let surface = get_u64(e.record + R_PTR)
+        if get_u64(surface + LAYER_OUTPUT) == 0 {
+            if c.outputs.is_empty() {
+                Wlr.layer_surface_destroy(surface)
+                return false
+            }
+            let chosen = if c.model.active != 0 { c.model.active } else { c.outputs[0] }
+            set_u64(surface + LAYER_OUTPUT, get_u64(chosen + R_PTR))
+        }
+        c.layers.push(e.record)
+        return false
+    } else if e.kind == E_LAYER_CHANGED {
+        if get_u64(e.record + R_MAPPED) == 0 { c.keyboard_on = 0 }
+        c.arrange_layers()
+    }
+    true
+}
+
+/// Waits for events and deals with them until told to stop.
+fn Compositor.run(mut c: Compositor) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let display = get_u64(c.server + S_DISPLAY)
+    let event_loop = Wl.display_get_event_loop(display)
+    let events: Vec<Event> = []
+    while get_u64(c.server + S_QUIT) == 0 {
+        let changed = false
+        // Handling one batch can queue another.
+        while get_u64(c.server + S_QUEUE_LEN) != 0 {
+            events.clear()
+            take_events(c.server, mut events)
+            for e in events {
+                if c.handle(e) { changed = true }
+            }
+        }
+        if changed { c.apply() }
+        Wl.display_flush_clients(display)
+        if get_u64(c.server + S_QUIT) != 0 { break }
+        if Wl.event_loop_dispatch(event_loop, -1) < 0 { break }
+    }
+}

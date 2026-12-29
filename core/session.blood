@@ -1,0 +1,148 @@
+/// Locking the screen, output settings from tools such as `wlr-randr`, idle inhibitors and
+/// requests to be focused.
+namespace acheron
+
+fn on_new_lock(server: u64, lock: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    // One program holds the lock. One that lost it, by crashing, can be replaced.
+    if get_u64(server + S_LOCK) != 0 {
+        Wlr.lock_destroy(lock)
+        return
+    }
+    let record = new_record(server, KIND_LOCK, lock)
+    set_u64(server + S_LOCK, record)
+    set_u64(server + S_LOCKED, 1)
+    set_u64(server + S_GRAB_MODE, GRAB_NONE)
+    listen(record, lock + LOCK_EV_NEW_SURFACE, T_LOCK_SURFACE)
+    listen(record, lock + LOCK_EV_UNLOCK, T_UNLOCK)
+    listen(record, lock + LOCK_EV_DESTROY, T_LOCK_DESTROY)
+    // Nothing typed or clicked from now on may reach what was in use. The main loop gives the
+    // keyboard to the lock screen.
+    let seat = get_u64(server + S_SEAT)
+    Wlr.seat_pointer_end_grab(seat)
+    Wlr.seat_keyboard_end_grab(seat)
+    Wlr.seat_pointer_notify_clear_focus(seat)
+    Wlr.seat_keyboard_notify_clear_focus(seat)
+    // The backdrop hides everything from this moment, before the lock screen has drawn.
+    Wlr.node_set_enabled(tree_of(server, TREE_LOCK) + TREE_NODE, true)
+    Wlr.lock_send_locked(lock)
+    push_event(server, Event { kind: E_LOCK_CHANGED, record: 0 })
+}
+
+fn on_unlock(server: u64) needs { Libc, Wlr, std.Unsafe } {
+    set_u64(server + S_LOCKED, 0)
+    Wlr.node_set_enabled(tree_of(server, TREE_LOCK) + TREE_NODE, false)
+    push_event(server, Event { kind: E_LOCK_CHANGED, record: 0 })
+}
+
+/// If the program dies without unlocking, the screen stays locked and blank.
+fn on_lock_destroy(server: u64, record: u64) needs { Libc, Wl, std.Unsafe } {
+    set_u64(server + S_LOCK, 0)
+    retire(record)
+}
+
+/// Sizes a lock surface to the output it covers.
+fn fit_lock_surface(record: u64) needs { Wlr, std.Unsafe } {
+    let server = get_u64(record + R_SERVER)
+    let surface = get_u64(record + R_PTR)
+    let at = server + S_SCRATCH
+    Wlr.output_layout_get_box(get_u64(server + S_LAYOUT), get_u64(surface + LOCK_SURFACE_OUTPUT), at)
+    let screen = get_box(at)
+    Wlr.node_set_position(get_u64(record + R_TREE) + TREE_NODE, screen.x, screen.y)
+    let _ = Wlr.lock_surface_configure(surface, std.num.max(screen.w, 1).to_u32(), std.num.max(screen.h, 1).to_u32())
+}
+
+fn on_new_lock_surface(server: u64, surface: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_LOCK_SURFACE, surface)
+    let wl = get_u64(surface + LOCK_SURFACE)
+    let tree = Wlr.scene_surface_tree_create(tree_of(server, TREE_LOCK), wl)
+    set_u64(record + R_TREE, tree)
+    set_u64(tree + TREE_NODE + NODE_DATA, record)
+    listen(record, wl + SURFACE_EV_MAP, T_LOCK_MAP)
+    listen(record, surface + LOCK_SURFACE_EV_DESTROY, T_LOCK_SURFACE_DESTROY)
+    fit_lock_surface(record)
+    push_event(server, Event { kind: E_LOCK_SURFACE, record })
+}
+
+/// Stretches the black rectangle behind lock screens over every output.
+fn fit_backdrop(server: u64) needs { Wlr, std.Unsafe } {
+    let at = server + S_SCRATCH
+    Wlr.output_layout_get_box(get_u64(server + S_LAYOUT), 0, at)
+    let all = get_box(at)
+    let rect = get_u64(server + S_LOCK_BACKDROP)
+    Wlr.scene_rect_set_size(rect, all.w, all.h)
+    Wlr.node_set_position(rect + RECT_NODE, all.x, all.y)
+}
+
+/// Each applies one head of a requested configuration, or only tests it.
+fn apply_head(server: u64, head: u64, only_test: bool) -> bool needs { Libc, Wlr, std.Unsafe } {
+    let output = get_u64(head + HEAD_OUTPUT)
+    let enabled = get_u8(head + HEAD_ENABLED) != 0
+    let state = alloc(OUTPUT_STATE_SIZE)
+    Wlr.output_state_init(state)
+    Wlr.output_head_apply(head + HEAD_STATE, state)
+    let fine = if only_test { Wlr.output_test_state(output, state) } else { Wlr.output_commit_state(output, state) }
+    Wlr.output_state_finish(state)
+    Libc.free(state)
+    if only_test || !fine { return fine }
+    let layout = get_u64(server + S_LAYOUT)
+    let at = server + S_SCRATCH
+    Wlr.output_layout_get_box(layout, output, at)
+    let placed_before = get_box(at).w != 0
+    if !enabled {
+        if placed_before { Wlr.output_layout_remove(layout, output) }
+        return true
+    }
+    let placed = Wlr.output_layout_add(layout, output, get_i32(head + HEAD_X), get_i32(head + HEAD_Y))
+    if !placed_before {
+        let scene_output = scene_output_of(server, output)
+        if scene_output != 0 { Wlr.scene_output_layout_add(get_u64(server + S_SCENE_LAYOUT), placed, scene_output) }
+    }
+    true
+}
+
+fn on_output_configuration(server: u64, config: u64, only_test: bool) needs { Libc, Wlr, std.Unsafe } {
+    let list = config + CONFIG_HEADS
+    let fine = true
+    // A list's links: previous, then next.
+    let link = get_u64(list + 8)
+    while link != list {
+        if !apply_head(server, link - HEAD_LINK, only_test) { fine = false }
+        link = get_u64(link + 8)
+    }
+    if fine { Wlr.output_config_succeeded(config) } else { Wlr.output_config_failed(config) }
+    Wlr.output_config_destroy(config)
+    if !only_test { push_event(server, Event { kind: E_OUTPUT_CHANGED, record: get_u64(server + S_RECORD) }) }
+}
+
+fn on_new_inhibitor(server: u64, inhibitor: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_INHIBITOR, inhibitor)
+    listen(record, inhibitor + INHIBITOR_EV_DESTROY, T_INHIBITOR_DESTROY)
+    set_u64(server + S_INHIBITORS, get_u64(server + S_INHIBITORS) + 1)
+    Wlr.idle_set_inhibited(get_u64(server + S_IDLE), true)
+}
+
+fn on_inhibitor_destroy(server: u64, record: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let left = get_u64(server + S_INHIBITORS) - 1
+    set_u64(server + S_INHIBITORS, left)
+    Wlr.idle_set_inhibited(get_u64(server + S_IDLE), left != 0)
+    retire(record)
+}
+
+fn on_request_activate(server: u64, event: u64) needs { Libc, Wlr, std.Unsafe } {
+    let surface = Wlr.xdg_surface_from_surface(get_u64(event + ACTIVATE_SURFACE))
+    if surface == 0 { return }
+    let inner = get_u64(surface + XDG_SURFACE_DATA)
+    if inner == 0 { return }
+    let tree = get_u64(inner + TREE_NODE + NODE_PARENT)
+    let record = get_u64(tree + TREE_NODE + NODE_DATA)
+    if record != 0 && get_u64(record + R_KIND) == KIND_VIEW { push_event(server, Event { kind: E_ACTIVATE, record }) }
+}
+
+/// Tapping and scroll direction, on devices that have them: a mouse is left alone.
+fn configure_libinput(server: u64, device: u64) needs { Li, Wlr, std.Unsafe } {
+    if !Wlr.input_is_libinput(device) { return }
+    let handle = Wlr.libinput_handle(device)
+    if Li.tap_fingers(handle) == 0 { return }
+    let _ = Li.set_tap(handle, get_u64(server + S_TAP).to_u32())
+    let _ = Li.set_natural_scroll(handle, get_u64(server + S_NATURAL).to_u32().to_i32())
+}

@@ -1,0 +1,184 @@
+/// Windows, popups and layer surfaces: what the protocols need done at once. Where they go is
+/// the main loop's business.
+namespace acheron
+
+/// The width of a window's border, as configured.
+fn border_of(server: u64) -> i32 needs { std.Unsafe } { get_u64(server + S_BORDER).to_u32().to_i32() }
+
+/// Puts a view at `b`, with its borders around it and anything outside clipped off.
+fn place_view(record: u64, b: Box, bordered: bool) needs { Wlr, std.Unsafe } {
+    let tree = get_u64(record + R_TREE)
+    if tree == 0 { return }
+    Wlr.node_set_position(tree + TREE_NODE, b.x, b.y)
+    let border = border_of(get_u64(record + R_SERVER))
+    let edges = [Box { x: -border, y: -border, w: b.w + 2 * border, h: border }, Box { x: -border, y: b.h, w: b.w + 2 * border, h: border }, Box { x: -border, y: 0, w: border, h: b.h }, Box { x: b.w, y: 0, w: border, h: b.h }]
+    for i in 0..4u64 {
+        let rect = get_u64(record + R_RECTS + i * 8)
+        Wlr.node_set_enabled(rect + RECT_NODE, bordered)
+        let e = edges[i]
+        Wlr.scene_rect_set_size(rect, e.w, e.h)
+        Wlr.node_set_position(rect + RECT_NODE, e.x, e.y)
+    }
+}
+
+fn clip_view(record: u64, w: i32, h: i32) needs { Wlr, std.Unsafe } {
+    let inner = get_u64(record + R_EXTRA)
+    let surface = get_u64(get_u64(record + R_PTR) + TOPLEVEL_BASE)
+    let geometry = get_box(surface + XDG_SURFACE_GEOMETRY)
+    let server = get_u64(record + R_SERVER)
+    let at = server + S_SCRATCH + 32
+    set_box(at, Box { x: geometry.x, y: geometry.y, w, h })
+    Wlr.scene_subsurface_clip(inner + TREE_NODE, at)
+}
+
+fn on_new_toplevel(server: u64, toplevel: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_VIEW, toplevel)
+    let base = get_u64(toplevel + TOPLEVEL_BASE)
+    let surface = get_u64(base + XDG_SURFACE_SURFACE)
+    let tree = Wlr.scene_tree_create(tree_of(server, TREE_TILED))
+    let inner = Wlr.scene_xdg_surface_create(tree, base)
+    set_u64(tree + TREE_NODE + NODE_DATA, record)
+    set_u64(base + XDG_SURFACE_DATA, inner)
+    set_u64(record + R_TREE, tree)
+    set_u64(record + R_EXTRA, inner)
+    for i in 0..4u64 {
+        set_u64(record + R_RECTS + i * 8, Wlr.scene_rect_create(tree, 0, 0, server + S_SCRATCH + 48))
+    }
+    Wlr.node_set_enabled(tree + TREE_NODE, false)
+    listen(record, surface + SURFACE_EV_MAP, T_MAP)
+    listen(record, surface + SURFACE_EV_UNMAP, T_UNMAP)
+    listen(record, surface + SURFACE_EV_COMMIT, T_COMMIT)
+    listen(record, toplevel + TOPLEVEL_EV_DESTROY, T_DESTROY)
+    listen(record, toplevel + TOPLEVEL_EV_REQUEST_FULLSCREEN, T_REQ_FULLSCREEN)
+    listen(record, toplevel + TOPLEVEL_EV_REQUEST_MAXIMIZE, T_REQ_MAXIMIZE)
+    listen(record, toplevel + TOPLEVEL_EV_REQUEST_MOVE, T_REQ_MOVE)
+    listen(record, toplevel + TOPLEVEL_EV_REQUEST_RESIZE, T_REQ_RESIZE)
+    push_event(server, Event { kind: E_VIEW_NEW, record })
+}
+
+/// The first commit must be answered with a configure; zero size lets the client choose.
+fn on_view_commit(record: u64) needs { Wlr, std.Unsafe } {
+    let toplevel = get_u64(record + R_PTR)
+    let base = get_u64(toplevel + TOPLEVEL_BASE)
+    if get_u8(base + XDG_SURFACE_INITIAL_COMMIT) == 0 { return }
+    let decoration = get_u64(record + R_DATA)
+    if decoration != 0 {
+        let _ = Wlr.decoration_set_mode(get_u64(decoration + R_PTR), DECORATION_SERVER_SIDE)
+    }
+    let _ = Wlr.toplevel_set_size(toplevel, 0, 0)
+}
+
+fn view_of_toplevel(toplevel: u64) -> u64 needs { std.Unsafe } {
+    let inner = get_u64(get_u64(toplevel + TOPLEVEL_BASE) + XDG_SURFACE_DATA)
+    if inner == 0 { return 0 }
+    let tree = get_u64(inner + TREE_NODE + NODE_PARENT)
+    get_u64(tree + TREE_NODE + NODE_DATA)
+}
+
+/// Borders are ours to draw, so clients are told not to.
+fn on_new_decoration(server: u64, decoration: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let toplevel = get_u64(decoration + DECORATION_TOPLEVEL)
+    let view = view_of_toplevel(toplevel)
+    let record = new_record(server, KIND_DECORATION, decoration)
+    set_u64(record + R_EXTRA, view)
+    listen(record, decoration + DECORATION_EV_REQUEST_MODE, T_DECO_MODE)
+    listen(record, decoration + DECORATION_EV_DESTROY, T_DECO_DESTROY)
+    if view != 0 { set_u64(view + R_DATA, record) }
+    on_decoration_mode(record)
+}
+
+fn on_decoration_mode(record: u64) needs { Wlr, std.Unsafe } {
+    let decoration = get_u64(record + R_PTR)
+    let toplevel = get_u64(decoration + DECORATION_TOPLEVEL)
+    // Before the first commit the mode cannot be sent; `on_view_commit` sends it then.
+    if get_u8(get_u64(toplevel + TOPLEVEL_BASE) + XDG_SURFACE_INITIALIZED) == 0 { return }
+    let _ = Wlr.decoration_set_mode(decoration, DECORATION_SERVER_SIDE)
+}
+
+fn on_new_popup(server: u64, popup: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_POPUP, popup)
+    let base = get_u64(popup + POPUP_BASE)
+    listen(record, get_u64(base + XDG_SURFACE_SURFACE) + SURFACE_EV_COMMIT, T_POPUP_COMMIT)
+    listen(record, popup + POPUP_EV_DESTROY, T_POPUP_DESTROY)
+    // A layer surface's popup has no parent yet; `on_layer_popup` places it.
+    let parent = get_u64(popup + POPUP_PARENT)
+    if parent == 0 { return }
+    let parent_surface = Wlr.xdg_surface_from_surface(parent)
+    if parent_surface == 0 { return }
+    let parent_tree = get_u64(parent_surface + XDG_SURFACE_DATA)
+    if parent_tree == 0 { return }
+    // A window's own tree is clipped to its tile, which a popup must be free to leave. The
+    // tree above it stands at the same origin.
+    let above = get_u64(parent_tree + TREE_NODE + NODE_PARENT)
+    let record_above = get_u64(above + TREE_NODE + NODE_DATA)
+    if record_above != 0 && get_u64(record_above + R_KIND) == KIND_VIEW && get_u64(record_above + R_EXTRA) == parent_tree {
+        parent_tree = above
+    }
+    set_u64(base + XDG_SURFACE_DATA, Wlr.scene_xdg_surface_create(parent_tree, base))
+}
+
+fn on_layer_popup(record: u64, popup: u64) needs { Wlr, std.Unsafe } {
+    let base = get_u64(popup + POPUP_BASE)
+    set_u64(base + XDG_SURFACE_DATA, Wlr.scene_xdg_surface_create(get_u64(record + R_TREE), base))
+}
+
+/// Keeps a popup on the screen, which needs where the screen is relative to its window.
+fn on_popup_commit(record: u64) needs { Wlr, std.Unsafe } {
+    let popup = get_u64(record + R_PTR)
+    let base = get_u64(popup + POPUP_BASE)
+    if get_u8(base + XDG_SURFACE_INITIAL_COMMIT) == 0 { return }
+    let server = get_u64(record + R_SERVER)
+    let tree = get_u64(base + XDG_SURFACE_DATA)
+    if tree != 0 {
+        // Up to the tree that stands for the window or layer surface.
+        let top = tree
+        while top != 0 && get_u64(top + TREE_NODE + NODE_DATA) == 0 {
+            top = get_u64(top + TREE_NODE + NODE_PARENT)
+        }
+        if top != 0 {
+            let out = server + S_SCRATCH
+            let _ = Wlr.node_coords(top + TREE_NODE, out, out + 4)
+            let (x, y) = (get_i32(out), get_i32(out + 4))
+            // The monitor the window is on.
+            let layout = get_u64(server + S_LAYOUT)
+            Wlr.output_layout_get_box(layout, Wlr.output_layout_output_at(layout, x.to_f64(), y.to_f64()), out + 16)
+            let screen = get_box(out + 16)
+            set_box(out + 32, Box { x: screen.x - x, y: screen.y - y, w: screen.w, h: screen.h })
+            Wlr.popup_unconstrain(popup, out + 32)
+        }
+    }
+    let _ = Wlr.xdg_surface_schedule_configure(base)
+}
+
+/// `zwlr_layer_shell_v1`'s four layers, as ours.
+fn layer_tree(server: u64, layer: u32) -> u64 needs { std.Unsafe } {
+    let which = if layer == 0 { TREE_BACKGROUND } else if layer == 1 { TREE_BOTTOM } else if layer == 2 { TREE_TOP } else { TREE_OVERLAY }
+    tree_of(server, which)
+}
+
+fn on_new_layer(server: u64, surface: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_LAYER, surface)
+    let helper = Wlr.scene_layer_surface_create(layer_tree(server, get_u32(surface + LAYER_PENDING_LAYER)), surface)
+    let tree = get_u64(helper + SCENE_LAYER_TREE)
+    set_u64(tree + TREE_NODE + NODE_DATA, record)
+    set_u64(record + R_TREE, tree)
+    set_u64(record + R_EXTRA, helper)
+    let wl = get_u64(surface + LAYER_SURFACE)
+    listen(record, wl + SURFACE_EV_COMMIT, T_LAYER_COMMIT)
+    listen(record, wl + SURFACE_EV_MAP, T_LAYER_MAP)
+    listen(record, wl + SURFACE_EV_UNMAP, T_LAYER_UNMAP)
+    listen(record, surface + LAYER_EV_DESTROY, T_LAYER_DESTROY)
+    listen(record, surface + LAYER_EV_NEW_POPUP, T_LAYER_POPUP)
+    // The main loop picks an output for a surface that named none, before it is configured.
+    push_event(server, Event { kind: E_LAYER_NEW, record })
+}
+
+fn on_layer_commit(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe } {
+    let surface = get_u64(record + R_PTR)
+    let committed = get_u32(surface + LAYER_CURRENT_COMMITTED)
+    let initial = get_u8(surface + LAYER_INITIAL_COMMIT) != 0
+    if !initial && committed == 0 { return }
+    let tree = get_u64(record + R_TREE)
+    Wlr.node_reparent(tree + TREE_NODE, layer_tree(server, get_u32(surface + LAYER_CURRENT_LAYER)))
+    push_event(server, Event { kind: E_LAYER_CHANGED, record })
+}

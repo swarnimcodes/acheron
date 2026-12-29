@@ -1,0 +1,103 @@
+namespace acheron
+
+fn one_screen() -> Model {
+    let m = Model.new()
+    m.gap = 10
+    m.set_screen(100, Box { w: 1000, h: 800 }, Box { y: 40, w: 1000, h: 760 })
+    m
+}
+
+fn boxes(m: Model) -> Vec<Box> {
+    let out: Vec<Box> = []
+    for p in m.arrange(0) {
+        if p.visible { out.push(p.box) }
+    }
+    out
+}
+
+test "one window fills the free space, and more stack beside the master" {
+    let m = one_screen()
+    m.add(1, .None)
+    assert boxes(m) == [Box { x: 10, y: 50, w: 980, h: 740 }]
+    m.add(2, .None)
+    m.add(3, .None)
+    let b = boxes(m)
+    assert b[0] == Box { x: 10, y: 50, w: 533, h: 740 }
+    assert b[1] == Box { x: 553, y: 50, w: 437, h: 365 }
+    assert b[2] == Box { x: 553, y: 425, w: 437, h: 365 }
+}
+
+test "borders are taken out of the tile" {
+    let m = one_screen()
+    m.add(1, .None)
+    assert m.arrange(2)[0].box == Box { x: 12, y: 52, w: 976, h: 736 }
+}
+
+test "focus returns to the window before, and steps round the workspace" {
+    let m = one_screen()
+    m.add(1, .None)
+    m.add(2, .None)
+    m.add(3, .None)
+    m.remove(3)
+    assert m.focused() == .Some(2u64)
+    m.step(false)
+    assert m.focused() == .Some(1u64)
+    m.step(true)
+    assert m.focused() == .Some(2u64)
+}
+
+test "promoting swaps with the master" {
+    let m = one_screen()
+    m.add(1, .None)
+    m.add(2, .None)
+    m.promote()
+    assert m.wins[0].id == 2 && m.focused() == .Some(2u64)
+    m.promote()
+    assert m.wins[0].id == 1
+}
+
+test "a window sent away is hidden until its workspace is shown" {
+    let m = one_screen()
+    m.add(1, .None)
+    m.add(2, .None)
+    m.send(3)
+    assert boxes(m).len() == 1 && m.focused() == .Some(1u64)
+    m.view(3)
+    assert m.focused() == .Some(2u64) && boxes(m).len() == 1
+}
+
+test "screens show different workspaces and swap them" {
+    let m = one_screen()
+    m.set_screen(200, Box { x: 1000, w: 500, h: 500 }, Box { x: 1000, w: 500, h: 500 })
+    assert m.screens[0].ws == 1 && m.screens[1].ws == 2
+    m.view(2)
+    assert m.screens[0].ws == 2 && m.screens[1].ws == 1
+    m.remove_screen(100)
+    assert m.active == 200
+}
+
+test "fullscreen covers the whole screen and floating keeps its place" {
+    let m = one_screen()
+    m.add(1, .None)
+    m.set_fullscreen(1, true)
+    assert boxes(m) == [Box { w: 1000, h: 800 }]
+    m.add(2, .Some((300, 200)))
+    let p = m.arrange(2)[1]
+    assert p.floating && p.box == Box { x: 350, y: 320, w: 300, h: 200 }
+}
+
+test "dragging moves, or resizes from the edges held" {
+    let from = Box { x: 100, y: 100, w: 200, h: 200 }
+    assert dragged(from, GRAB_MOVE, 0, 10, -10) == Box { x: 110, y: 90, w: 200, h: 200 }
+    assert dragged(from, GRAB_RESIZE, 2 | 8, 50, 20) == Box { x: 100, y: 100, w: 250, h: 220 }
+    // From the top left, the far corner stays put, even at the smallest size.
+    assert dragged(from, GRAB_RESIZE, 1 | 4, 500, 500) == Box { x: 240, y: 240, w: 60, h: 60 }
+}
+
+test "a window that asks for focus is brought into view" {
+    let m = one_screen()
+    m.add(1, .None)
+    m.send(4)
+    m.reveal(1)
+    assert m.current_ws() == 4 && m.focused() == .Some(1u64)
+}

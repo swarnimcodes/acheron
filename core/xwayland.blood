@@ -1,0 +1,83 @@
+/// X11 windows, through XWayland. A window has a surface only between `associate` and
+/// `dissociate`, and a place in the scene only while mapped.
+namespace acheron
+
+fn on_new_x_surface(server: u64, surface: u64) needs { Libc, Wl, std.Unsafe } {
+    let record = new_record(server, KIND_VIEW, surface)
+    set_u64(record + R_X11, 1)
+    listen(record, surface + X_EV_DESTROY, T_X_DESTROY)
+    listen(record, surface + X_EV_ASSOCIATE, T_X_ASSOCIATE)
+    listen(record, surface + X_EV_DISSOCIATE, T_X_DISSOCIATE)
+    listen(record, surface + X_EV_REQUEST_CONFIGURE, T_X_CONFIGURE)
+    listen(record, surface + X_EV_REQUEST_FULLSCREEN, T_X_FULLSCREEN)
+    listen(record, surface + X_EV_REQUEST_ACTIVATE, T_X_ACTIVATE)
+    listen(record, surface + X_EV_SET_GEOMETRY, T_X_GEOMETRY)
+    push_event(server, Event { kind: E_VIEW_NEW, record })
+}
+
+fn on_x_associate(server: u64, record: u64) needs { Libc, Wl, std.Unsafe } {
+    let child = new_record(server, KIND_X_SURFACE, 0)
+    set_u64(child + R_EXTRA, record)
+    set_u64(record + R_DATA, child)
+    let surface = get_u64(get_u64(record + R_PTR) + X_SURFACE)
+    listen(child, surface + SURFACE_EV_MAP, T_X_MAP)
+    listen(child, surface + SURFACE_EV_UNMAP, T_X_UNMAP)
+}
+
+fn on_x_dissociate(record: u64) needs { Libc, Wl, std.Unsafe } {
+    let child = get_u64(record + R_DATA)
+    if child == 0 { return }
+    set_u64(record + R_DATA, 0)
+    retire(child)
+}
+
+/// Menus and tooltips place themselves; everything else goes through the model.
+fn x_places_itself(record: u64) -> bool needs { std.Unsafe } {
+    get_u8(get_u64(record + R_PTR) + X_OVERRIDE_REDIRECT) != 0
+}
+
+fn on_x_map(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    let own = x_places_itself(record)
+    let tree = Wlr.scene_tree_create(tree_of(server, if own { TREE_TOP } else { TREE_TILED }))
+    let inner = Wlr.scene_surface_tree_create(tree, get_u64(object + X_SURFACE))
+    set_u64(tree + TREE_NODE + NODE_DATA, record)
+    set_u64(record + R_TREE, tree)
+    set_u64(record + R_EXTRA, inner)
+    set_u64(record + R_MAPPED, 1)
+    if own {
+        Wlr.node_set_position(tree + TREE_NODE, get_i16(object + X_X).to_i32(), get_i16(object + X_Y).to_i32())
+        return
+    }
+    for i in 0..4u64 {
+        set_u64(record + R_RECTS + i * 8, Wlr.scene_rect_create(tree, 0, 0, server + S_SCRATCH + 48))
+    }
+    Wlr.node_set_enabled(tree + TREE_NODE, false)
+    push_event(server, Event { kind: E_VIEW_MAP, record })
+}
+
+fn on_x_unmap(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe } {
+    set_u64(record + R_MAPPED, 0)
+    if get_u64(server + S_GRAB_RECORD) == record { set_u64(server + S_GRAB_MODE, GRAB_NONE) }
+    let tree = get_u64(record + R_TREE)
+    if tree != 0 { Wlr.node_destroy(tree + TREE_NODE) }
+    set_u64(record + R_TREE, 0)
+    if !x_places_itself(record) { push_event(server, Event { kind: E_VIEW_UNMAP, record }) }
+}
+
+/// A tiled window is where the layout says; anything else gets what it asks for.
+fn on_x_configure(record: u64, event: u64) needs { Wlr, std.Unsafe } {
+    let object = get_u64(record + R_PTR)
+    if get_u64(record + R_MAPPED) == 1 && !x_places_itself(record) {
+        x_move_resize(object, get_box(record + R_BOX))
+        return
+    }
+    Wlr.x_configure(object, get_i16(event + CONFIGURE_X), get_i16(event + CONFIGURE_Y), get_u16(event + CONFIGURE_WIDTH), get_u16(event + CONFIGURE_HEIGHT))
+}
+
+fn on_x_geometry(record: u64) needs { Wlr, std.Unsafe } {
+    let tree = get_u64(record + R_TREE)
+    if tree == 0 || !x_places_itself(record) { return }
+    let object = get_u64(record + R_PTR)
+    Wlr.node_set_position(tree + TREE_NODE, get_i16(object + X_X).to_i32(), get_i16(object + X_Y).to_i32())
+}

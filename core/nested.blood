@@ -1,0 +1,30 @@
+/// Running in a window on another compositor: acheron ends when the window or the host does.
+namespace acheron
+
+/// Looks for a host among the backends and, if there is one, watches its connection.
+fn watch_host(server: u64) needs { Libc, Wlr, std.Unsafe } {
+    Wlr.multi_for_each_backend(get_u64(server + S_BACKEND), Libc.on_backend_address().raw(), server)
+}
+
+@c_fn("ac_on_backend")
+fn on_backend(backend: u64, server: u64) {
+    provide { std.Unsafe } {
+        provide { Libc, Wl, Wlr } {
+            if Wlr.backend_is_wl(backend) {
+                set_u64(server + S_NESTED, 1)
+                let fd = Wl.client_display_get_fd(Wlr.wl_backend_remote_display(backend))
+                let events = Wl.display_get_event_loop(get_u64(server + S_DISPLAY))
+                // No events asked for: a hang-up is reported all the same.
+                let _ = Wl.event_loop_add_fd(events, fd, 0, Libc.on_host_gone_address().raw(), server)
+            }
+        }
+    }
+}
+
+@c_fn("ac_on_host_gone")
+fn on_host_gone(_fd: i32, _mask: u32, server: u64) -> i32 {
+    provide { std.Unsafe } {
+        set_u64(server + S_QUIT, 1)
+    }
+    0
+}

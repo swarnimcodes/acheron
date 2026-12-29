@@ -1,0 +1,265 @@
+/// Which windows there are and where they go. No I/O and no wlroots: this is the part a
+/// window manager replaces.
+namespace acheron
+
+pub const WORKSPACES: u32 = 9
+
+@derive(Copy)
+pub struct Win {
+    id: u64
+    ws: u32
+    floating: bool = false
+    fullscreen: bool = false
+    /// Where it goes while floating.
+    place: Box
+}
+
+/// A monitor, and the workspace it shows.
+@derive(Copy)
+pub struct Screen {
+    id: u64
+    /// All of it, and what panels have left free.
+    area: Box
+    usable: Box
+    ws: u32
+}
+
+pub struct Model {
+    /// In tiling order: the first is the master.
+    wins: Vec<Win>
+    /// Focus order, most recent last.
+    history: Vec<u64>
+    screens: Vec<Screen>
+    active: u64 = 0
+    /// The master's share of the width, in thousandths.
+    ratio: i32 = 550
+    gap: i32 = 8
+}
+
+@derive(Copy, Eq, Show)
+pub struct Place {
+    id: u64
+    box: Box
+    visible: bool
+    floating: bool
+    fullscreen: bool
+}
+
+pub fn Model.new() -> Model {
+    Model { wins: [], history: [], screens: [] }
+}
+
+fn Model.index(m: Model, id: u64) -> Option<u64> {
+    for i in 0..m.wins.len() {
+        if m.wins[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn Model.screen_index(m: Model, id: u64) -> Option<u64> {
+    for i in 0..m.screens.len() {
+        if m.screens[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Model.current_ws(m: Model) -> u32 {
+    if m.screen_index(m.active) is .Some(i) { m.screens[i].ws } else { 1 }
+}
+
+fn Model.shown(m: Model, ws: u32) -> Option<u64> {
+    for i in 0..m.screens.len() {
+        if m.screens[i].ws == ws { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds a screen, or updates the one with this id. A new one shows the first workspace that
+/// no other is showing.
+pub fn Model.set_screen(mut m: Model, id: u64, area: Box, usable: Box) {
+    if m.screen_index(id) is .Some(i) {
+        m.screens[i].area = area
+        m.screens[i].usable = usable
+        return
+    }
+    let ws: u32 = 1
+    while ws < WORKSPACES && m.shown(ws).is_some() {
+        ws += 1
+    }
+    m.screens.push(Screen { id, area, usable, ws })
+    if m.active == 0 { m.active = id }
+}
+
+pub fn Model.remove_screen(mut m: Model, id: u64) {
+    m.screens.retain { s => s.id != id }
+    if m.active == id { m.active = if m.screens.is_empty() { 0u64 } else { m.screens[0].id } }
+}
+
+/// Adds a window to the current workspace and focuses it. One with a `size` floats in the
+/// middle of the screen.
+pub fn Model.add(mut m: Model, id: u64, size: Option<(i32, i32)>) {
+    if m.index(id).is_some() { return }
+    let area = if m.screen_index(m.active) is .Some(i) { m.screens[i].usable } else { Box { w: 800, h: 600 } }
+    let (w, h) = size ?? (area.w / 2, area.h / 2)
+    let place = Box { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
+    m.wins.push(Win { id, ws: m.current_ws(), floating: size.is_some(), place })
+    m.focus(id)
+}
+
+pub fn Model.remove(mut m: Model, id: u64) {
+    m.wins.retain { w => w.id != id }
+    m.history.retain { h => h != id }
+}
+
+/// Focuses a window and the screen it is on.
+pub fn Model.focus(mut m: Model, id: u64) {
+    let .Some(i) = m.index(id) else { return }
+    m.history.retain { h => h != id }
+    m.history.push(id)
+    if m.shown(m.wins[i].ws) is .Some(s) { m.active = m.screens[s].id }
+}
+
+/// Brings a window that asks for attention into view and focuses it.
+pub fn Model.reveal(mut m: Model, id: u64) {
+    let .Some(i) = m.index(id) else { return }
+    if m.shown(m.wins[i].ws).is_none() { m.view(m.wins[i].ws) }
+    m.focus(id)
+}
+
+/// The most recently focused window of the active screen's workspace.
+pub fn Model.focused(m: Model) -> Option<u64> {
+    let ws = m.current_ws()
+    let n = m.history.len()
+    for k in 0..n {
+        let id = m.history[n - 1 - k]
+        if m.index(id) is .Some(i) {
+            if m.wins[i].ws == ws { return .Some(id) }
+        }
+    }
+    .None
+}
+
+/// Moves the focus to the next or previous window of the workspace.
+pub fn Model.step(mut m: Model, back: bool) {
+    let ws = m.current_ws()
+    let here: Vec<u64> = []
+    for w in m.wins {
+        if w.ws == ws { here.push(w.id) }
+    }
+    if here.is_empty() { return }
+    let at: u64 = 0
+    let focused = m.focused() ?? 0
+    for i in 0..here.len() {
+        if here[i] == focused { at = i }
+    }
+    let n = here.len()
+    let next = here[(at + if back { n - 1 } else { 1 }) % n]
+    m.focus(next)
+}
+
+/// Makes the focused window the master; if it is already, brings up the next one.
+pub fn Model.promote(mut m: Model) {
+    let .Some(id) = m.focused() else { return }
+    let ws = m.current_ws()
+    let tiled: Vec<u64> = []
+    for i in 0..m.wins.len() {
+        if m.wins[i].ws == ws && !m.wins[i].floating { tiled.push(i) }
+    }
+    if tiled.len() < 2 { return }
+    let first = tiled[0]
+    let from = m.index(id) ?? first
+    let other = if from == first { tiled[1] } else { from }
+    let chosen = m.wins[other].id
+    let moved = m.wins[other]
+    m.wins.retain { w => w.id != chosen }
+    // `first` is inside the list, which only shrank behind it.
+    if (try std.Vec.insert(mut m.wins, first, moved)).is_err() { m.wins.push(moved) }
+    m.focus(chosen)
+}
+
+/// Shows a workspace on the active screen. If another screen has it, the two swap.
+pub fn Model.view(mut m: Model, ws: u32) {
+    if ws < 1 || ws > WORKSPACES { return }
+    let .Some(here) = m.screen_index(m.active) else { return }
+    if m.shown(ws) is .Some(there) { m.screens[there].ws = m.screens[here].ws }
+    m.screens[here].ws = ws
+}
+
+pub fn Model.send(mut m: Model, ws: u32) {
+    if ws < 1 || ws > WORKSPACES { return }
+    let .Some(id) = m.focused() else { return }
+    if m.index(id) is .Some(i) { m.wins[i].ws = ws }
+}
+
+pub fn Model.toggle_floating(mut m: Model) {
+    let .Some(id) = m.focused() else { return }
+    if m.index(id) is .Some(i) { m.wins[i].floating = !m.wins[i].floating }
+}
+
+/// Floats a window where it is now, so that it can be dragged.
+pub fn Model.float_at(mut m: Model, id: u64, place: Box) {
+    if m.index(id) is .Some(i) {
+        m.wins[i].floating = true
+        m.wins[i].place = place
+    }
+}
+
+pub fn Model.set_fullscreen(mut m: Model, id: u64, on: bool) {
+    if m.index(id) is .Some(i) { m.wins[i].fullscreen = on }
+}
+
+pub fn Model.toggle_fullscreen(mut m: Model) {
+    let .Some(id) = m.focused() else { return }
+    if m.index(id) is .Some(i) { m.wins[i].fullscreen = !m.wins[i].fullscreen }
+}
+
+pub fn Model.widen(mut m: Model, by: i32) {
+    m.ratio = std.num.min(std.num.max(m.ratio + by, 150), 850)
+}
+
+pub fn Model.next_screen(mut m: Model) {
+    let n = m.screens.len()
+    if n == 0 { return }
+    let at = m.screen_index(m.active) ?? 0
+    m.active = m.screens[(at + 1) % n].id
+}
+
+fn inset(b: Box, by: i32) -> Box {
+    Box { x: b.x + by, y: b.y + by, w: std.num.max(b.w - 2 * by, 1), h: std.num.max(b.h - 2 * by, 1) }
+}
+
+/// Where everything goes. `border` is the width drawn around each window, which the box
+/// leaves room for.
+pub fn Model.arrange(m: Model, border: i32) -> Vec<Place> {
+    let places: Vec<Place> = []
+    for w in m.wins {
+        places.push(Place { id: w.id, box: w.place, visible: false, floating: w.floating, fullscreen: w.fullscreen })
+    }
+    for s in m.screens {
+        let tiled: Vec<u64> = []
+        for i in 0..m.wins.len() {
+            if m.wins[i].ws != s.ws { continue }
+            places[i].visible = true
+            if m.wins[i].fullscreen {
+                places[i].box = s.area
+            } else if !m.wins[i].floating {
+                tiled.push(i)
+            }
+        }
+        let n = tiled.len()
+        if n == 0 { continue }
+        let area = inset(s.usable, m.gap)
+        let stacked = (n - 1).to_u32().to_i32()
+        let master = if n == 1 { area.w } else { (area.w - m.gap) * m.ratio / 1000 }
+        places[tiled[0]].box = inset(Box { w: master, ..area }, border)
+        let y = area.y
+        for k in 1..n {
+            // Each takes its share of what is left, so that rounding never leaves a gap.
+            let left = stacked - (k - 1).to_u32().to_i32()
+            let h = (area.y + area.h - y - (left - 1) * m.gap) / left
+            places[tiled[k]].box = inset(Box { x: area.x + master + m.gap, y, w: area.w - master - m.gap, h }, border)
+            y += h + m.gap
+        }
+    }
+    places
+}

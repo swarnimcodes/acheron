@@ -1,0 +1,45 @@
+/// Reading and writing C memory.
+namespace acheron
+
+fn get_u64(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr<u64>.from_raw(at).read() }
+
+fn get_u32(at: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr<u32>.from_raw(at).read() }
+
+fn get_i32(at: u64) -> i32 needs { std.Unsafe } { std.ffi.Ptr<i32>.from_raw(at).read() }
+
+fn get_u16(at: u64) -> u16 needs { std.Unsafe } { std.ffi.Ptr<u16>.from_raw(at).read() }
+
+fn get_i16(at: u64) -> i16 needs { std.Unsafe } { std.ffi.Ptr<i16>.from_raw(at).read() }
+
+fn get_u8(at: u64) -> u8 needs { std.Unsafe } { std.ffi.Ptr<u8>.from_raw(at).read() }
+
+fn get_f64(at: u64) -> f64 needs { std.Unsafe } { std.ffi.Ptr<f64>.from_raw(at).read() }
+
+fn set_u64(at: u64, value: u64) needs { std.Unsafe } { std.ffi.MutPtr<u64>.from_raw(at).write(value) }
+
+fn set_u32(at: u64, value: u32) needs { std.Unsafe } { std.ffi.MutPtr<u32>.from_raw(at).write(value) }
+
+fn set_i32(at: u64, value: i32) needs { std.Unsafe } { std.ffi.MutPtr<i32>.from_raw(at).write(value) }
+
+fn set_f64(at: u64, value: f64) needs { std.Unsafe } { std.ffi.MutPtr<f64>.from_raw(at).write(value) }
+
+fn set_f32(at: u64, value: f32) needs { std.Unsafe } { std.ffi.MutPtr<f32>.from_raw(at).write(value) }
+
+fn set_u8(at: u64, value: u8) needs { std.Unsafe } { std.ffi.MutPtr<u8>.from_raw(at).write(value) }
+
+/// A copy as a C string that lives until `Libc.free`, or zero if `s` is empty.
+fn c_string(s: str) -> u64 needs { Libc, std.Unsafe } {
+    if s.is_empty() { return 0 }
+    let p = alloc(s.len() + 1)
+    for i in 0..s.len() {
+        set_u8(p + i, s.byte(i))
+    }
+    p
+}
+
+/// Zeroed memory that lives until `Libc.free`.
+fn alloc(size: u64) -> u64 needs { Libc } {
+    let p = Libc.calloc(1, size)
+    assert p != 0
+    p
+}

@@ -1,0 +1,52 @@
+/// acheron: a Wayland compositor on wlroots.
+namespace acheron
+
+const USAGE: str = "usage: acheron [--start <command>]... [--print-config]\n  --start         run a command once the compositor is up\n  --print-config  show the built-in config, to copy to ~/.config/acheron/config\n  ACHERON_MOD=alt uses Alt for key bindings, for running inside another compositor\n"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let arguments = std.os.args()
+    let commands: Vec<str> = []
+    let i: u64 = 0
+    while i < arguments.len() {
+        if arguments[i] == "--start" && i + 1 < arguments.len() {
+            commands.push(arguments[i + 1].clone())
+            i += 2
+            continue
+        }
+        if arguments[i] == "--print-config" {
+            std.sys.Stdio.eprintln(DEFAULT_CONFIG)
+            return 0
+        }
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.Unsafe } {
+        provide { Li, Libc, Wl, Wlr, Xk } { run(commands) }
+    }
+}
+
+fn run(commands: Vec<str>) -> u8 needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let server = set_up()
+    if server == 0 { return 1 }
+    let path = config_path()
+    let settings = load_settings(path)
+    write_settings(server, settings)
+    let startup: Vec<str> = []
+    for command in settings.exec {
+        startup.push(command.clone())
+    }
+    for command in commands {
+        startup.push(command.clone())
+    }
+    watch_config(server, path)
+    let .Some(compositor) = start(server, settings, path) else { return 1 }
+    compositor.model.gap = compositor.settings.gap
+    compositor.model.ratio = compositor.settings.ratio
+    raise_priority(server)
+    for command in startup {
+        spawn(command)
+    }
+    compositor.run()
+    shut_down(server)
+    0
+}

@@ -1,0 +1,27 @@
+namespace acheron
+
+fn bound(s: Settings, mods: u32, key: str) -> u32 {
+    for b in s.binds {
+        if b.mods == mods && b.key == key { return b.action }
+    }
+    0
+}
+
+test "the built-in config is all understood" {
+    let settings = Settings {}
+    assert settings.read(DEFAULT_CONFIG).is_empty()
+    let (defaults, bad) = parse_settings("")
+    assert bad.is_empty() && bound(defaults, MOD_MAIN, "Return") == A_TERMINAL && bound(defaults, MOD_MAIN, "9") == A_VIEW
+}
+
+test "a user's lines replace the defaults" {
+    let (s, bad) = parse_settings("gap 0\nmod alt\nborder_focused #FF8000\nbind mod+Return spawn kitty -e fish\nunbind mod+q\n")
+    assert bad.is_empty()
+    assert s.gap == 0 && s.modifier == MOD_ALT && s.focused == 0xff8000
+    assert bound(s, MOD_MAIN, "Return") == A_SPAWN && bound(s, MOD_MAIN, "q") == 0
+}
+
+test "bad lines are reported and the rest still apply" {
+    let (s, bad) = parse_settings("gap 9999\nnonsense\nbind mod+x fly\nbind mod+x view 12\ngap 20\n")
+    assert bad.len() == 4 && s.gap == 20
+}
