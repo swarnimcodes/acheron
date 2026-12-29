@@ -127,3 +127,7 @@ d=$(mktemp -d); test/clipboard.sh "$d"  # copy and paste with X11
 d=$(mktemp -d); test/stats.sh "$d"      # the performance overlay
 d=$(mktemp -d); test/nested.sh "$d"     # acheron in a window, and keyboard layouts
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE). The protocol file in `gen/protocols/` carries its own notice.
