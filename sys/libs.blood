@@ -6,6 +6,8 @@ extern service Libc {
     fn free(p: u64) = "free"
     fn realloc(p: u64, size: u64) -> u64 = "realloc"
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
+    fn getenv(name: std.ffi.CStr) -> u64 = "getenv"
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
     fn set_env_raw(name: std.ffi.CStr, value: u64, overwrite: i32) -> i32 = "setenv"
     fn system(command: std.ffi.CStr) -> i32 = "system"
     fn clock_gettime(clock: i32, out: u64) -> i32 = "clock_gettime"

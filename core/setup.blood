@@ -5,6 +5,19 @@ fn fail_start(what: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("acheron: cannot create the $what")
 }
 
+/// Vulkan if the machine can, else whatever wlroots would choose. `WLR_RENDERER`, when set,
+/// decides instead.
+fn create_renderer(backend: u64) -> u64 needs { Libc, Wlr, std.Unsafe, std.sys.Stdio } {
+    if Libc.getenv(c"WLR_RENDERER") != 0 { return Wlr.renderer_autocreate(backend) }
+    let _ = Libc.setenv(c"WLR_RENDERER", c"vulkan", 1)
+    let renderer = Wlr.renderer_autocreate(backend)
+    // Programs started from here must not inherit the choice.
+    let _ = Libc.unsetenv(c"WLR_RENDERER")
+    if renderer != 0 { return renderer }
+    std.sys.Stdio.eprintln("acheron: Vulkan would not start, trying the other renderers")
+    Wlr.renderer_autocreate(backend)
+}
+
 /// The server block with everything in it, or zero if the machine cannot provide something.
 fn set_up() -> u64 needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Stdio } {
     // Errors only.
@@ -19,11 +32,13 @@ fn set_up() -> u64 needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Stdio } {
         fail_start("backend")
         return 0
     }
-    let renderer = Wlr.renderer_autocreate(backend)
+    let renderer = create_renderer(backend)
     if renderer == 0 || !Wlr.renderer_init_wl_shm(renderer, display) {
         fail_start("renderer")
         return 0
     }
+    let drawing = if Wlr.renderer_is_vk(renderer) { "Vulkan" } else if Wlr.renderer_is_gles2(renderer) { "OpenGL ES" } else { "the CPU" }
+    std.sys.Stdio.eprintln("acheron: drawing with $drawing")
     let allocator = Wlr.allocator_autocreate(backend, renderer)
     if allocator == 0 {
         fail_start("allocator")

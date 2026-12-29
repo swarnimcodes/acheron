@@ -39,6 +39,8 @@ extern service Wlr {
     fn cursor_shape_create(display: u64, version: u32) -> u64 = "wlr_cursor_shape_manager_v1_create"
     fn cursor_shape_name(shape: u32) -> u64 = "wlr_cursor_shape_v1_name"
 
+    fn renderer_is_vk(renderer: u64) -> bool = "wlr_renderer_is_vk"
+    fn renderer_is_gles2(renderer: u64) -> bool = "wlr_renderer_is_gles2"
     fn scene_create() -> u64 = "wlr_scene_create"
     fn scene_set_linux_dmabuf(scene: u64, dmabuf: u64) = "wlr_scene_set_linux_dmabuf_v1"
     fn scene_set_gamma_control(scene: u64, manager: u64) = "wlr_scene_set_gamma_control_manager_v1"

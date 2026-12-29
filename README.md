@@ -18,6 +18,10 @@ ACHERON_MOD=alt ./acheron --start foot      # in a window; closing it ends acher
 `--start <command>` runs a command once it is up, and may be given more than once. From a text
 console, `./acheron --start foot` takes over the screen; that path has not been tested yet.
 
+acheron draws with Vulkan, and falls back to what wlroots would otherwise choose (normally
+OpenGL ES) if Vulkan will not start. Its first lines of output say which it got.
+`WLR_RENDERER=gles2` or `=vulkan` decides instead, with no fallback.
+
 ## Configuration
 
 `~/.config/acheron/config` (or `$ACHERON_CONFIG`), one setting to a line. `./acheron
