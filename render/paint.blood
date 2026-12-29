@@ -1,0 +1,204 @@
+/// Drawing a list of shapes into a screen buffer.
+namespace acheron
+
+/// The most textures one frame may show.
+const MAX_SETS: u32 = 256
+/// Vulkan numbers the formats that need conversion to be sampled from here up.
+const FIRST_EXTENDED_FORMAT: u32 = 1000000000
+
+/// One thing to draw, in buffer pixels.
+pub struct Draw {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    u0: f32 = 0.0
+    v0: f32 = 0.0
+    u1: f32 = 1.0
+    v1: f32 = 1.0
+    red: f32 = 0.0
+    green: f32 = 0.0
+    blue: f32 = 0.0
+    alpha: f32 = 0.0
+    round: Round
+    border: f32 = 0.0
+    opacity: f32 = 1.0
+    ring: bool = false
+    /// A `wlr_texture`, or zero for a solid shape.
+    texture: u64 = 0
+    /// Made for this frame, and destroyed after it.
+    owned: bool = false
+    /// The client's own GPU buffer, which has to be borrowed and given back.
+    foreign: bool = false
+}
+
+/// The rounded rectangle that bounds a window's own surfaces.
+@derive(Copy)
+pub struct Round {
+    surface: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    radius: f32 = 0.0
+}
+
+fn has(xs: Vec<u64>, x: u64) -> bool {
+    for v in xs {
+        if v == x { return true }
+    }
+    false
+}
+
+/// An image changing layout, and maybe hands.
+fn barrier(vk: u64, at: u64, image: u64, src: u32, dst: u32, old: u32, new: u32, from: u32, to: u32) needs { Libc, std.Unsafe } {
+    vk_zero(at, BARRIER_SIZE)
+    set_u32(at, ST_BARRIER)
+    set_u32(at + BARRIER_SRC_ACCESS, src)
+    set_u32(at + BARRIER_DST_ACCESS, dst)
+    set_u32(at + BARRIER_OLD, old)
+    set_u32(at + BARRIER_NEW, new)
+    set_u32(at + BARRIER_SRC_FAMILY, from)
+    set_u32(at + BARRIER_DST_FAMILY, to)
+    set_u64(at + BARRIER_IMAGE, image)
+    set_u32(at + BARRIER_ASPECT, 1)
+    set_u32(at + BARRIER_LEVELS, 1)
+    set_u32(at + BARRIER_LAYERS, 1)
+}
+
+fn push_shape(vk: u64, d: Draw, width: i32, height: i32) needs { std.Unsafe } {
+    let p = get_u64(vk + V_PUSH)
+    let floats = [d.x, d.y, d.w, d.h, d.u0, d.v0, d.u1, d.v1, d.red, d.green, d.blue, d.alpha, d.round.x, d.round.y, d.round.w, d.round.h, width.to_f32(), height.to_f32(), d.round.radius, d.border, d.opacity]
+    for i in 0..floats.len() {
+        set_f32(p + i * 4, floats[i])
+    }
+    set_i32(p + 84, if d.ring { 1 } else { 0 })
+}
+
+/// Draws `draws` into `target` and waits until the GPU has done so. False, with nothing drawn,
+/// if a window's image cannot be sampled.
+fn paint(vk: u64, target: u64, draws: Vec<Draw>, width: i32, height: i32) -> bool needs { Libc, Vk, Wlr, std.Unsafe } {
+    let device = get_u64(vk + V_DEVICE)
+    let cb = get_u64(vk + V_CB)
+    let arena = get_u64(vk + V_ARENA)
+    let family = get_u32(vk + V_FAMILY)
+    let views: Vec<u64> = []
+    let sets: Vec<u64> = []
+    let borrowed: Vec<u64> = []
+
+    let fine = for d in draws {
+        if d.texture == 0 {
+            sets.push(0)
+            continue
+        }
+        let attribs = arena + 3840
+        Wlr.vk_texture_attribs(d.texture, attribs)
+        let image = get_u64(attribs + VK_ATTRIBS_IMAGE)
+        let format = get_u32(attribs + VK_ATTRIBS_FORMAT)
+        if format >= FIRST_EXTENDED_FORMAT || sets.len() >= MAX_SETS.to_u64() {
+            break false
+        }
+        let view = image_view(vk, image, format, !Wlr.vk_texture_has_alpha(d.texture))
+        let allocate = vk_struct(vk, 0, ST_SET_ALLOCATE)
+        set_u64(allocate + SET_ALLOCATE_POOL, get_u64(vk + V_DESC_POOL))
+        set_u32(allocate + SET_ALLOCATE_COUNT, 1)
+        set_u64(allocate + SET_ALLOCATE_LAYOUTS, vk + V_SET_LAYOUT)
+        let out = arena + 512
+        let set = made(Vk.allocate_sets(device, allocate, out), out)
+        if view == 0 || set == 0 {
+            break false
+        }
+        views.push(view)
+        sets.push(set)
+        if d.foreign && !has(borrowed, image) { borrowed.push(image) }
+        let what = arena + 600
+        vk_zero(what, IMAGE_INFO_SIZE)
+        set_u64(what + IMAGE_INFO_SAMPLER, get_u64(vk + V_SAMPLER))
+        set_u64(what + IMAGE_INFO_VIEW, view)
+        set_u32(what + IMAGE_INFO_LAYOUT, LAYOUT_SAMPLED)
+        let write = vk_struct(vk, 700, ST_WRITE)
+        set_u64(write + WRITE_SET, set)
+        set_u32(write + WRITE_COUNT, 1)
+        set_u32(write + WRITE_TYPE, SAMPLED_IMAGE)
+        set_u64(write + WRITE_IMAGE_INFO, what)
+        Vk.update_sets(device, 1, write, 0, 0)
+    } else {
+        true
+    }
+
+    if fine {
+        let info = vk_struct(vk, 0, ST_BEGIN)
+        // VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, which also resets it.
+        set_u32(info + 16, 1)
+        let _ = Vk.begin(cb, info)
+        let change = arena + 1024
+        for image in borrowed {
+            barrier(vk, change, image, 0, ACCESS_SHADER_READ, LAYOUT_GENERAL, LAYOUT_SAMPLED, FAMILY_FOREIGN, family)
+            Vk.cmd_barrier(cb, PIPE_TOP, PIPE_FRAGMENT, 0, 0, 0, 0, 0, 1, change)
+        }
+        let clear = arena + 1200
+        vk_zero(clear, CLEAR_SIZE)
+        set_f32(clear + 12, 1.0)
+        let pass = vk_struct(vk, 1300, ST_PASS_BEGIN)
+        set_u64(pass + PASS_BEGIN_PASS, get_u64(vk + V_PASS))
+        set_u64(pass + PASS_BEGIN_FRAMEBUFFER, get_u64(target + TG_FRAMEBUFFER))
+        set_u32(pass + PASS_BEGIN_WIDTH, width.to_u32())
+        set_u32(pass + PASS_BEGIN_HEIGHT, height.to_u32())
+        set_u32(pass + PASS_BEGIN_CLEAR_COUNT, 1)
+        set_u64(pass + PASS_BEGIN_CLEARS, clear)
+        Vk.cmd_begin_pass(cb, pass, 0)
+        // VkViewport is six floats; VkRect2D two offsets and two sizes.
+        let viewport = arena + 1600
+        vk_zero(viewport, 64)
+        set_f32(viewport + 8, width.to_f32())
+        set_f32(viewport + 12, height.to_f32())
+        set_f32(viewport + 20, 1.0)
+        Vk.cmd_viewport(cb, 0, 1, viewport)
+        let scissor = arena + 1700
+        vk_zero(scissor, 16)
+        set_u32(scissor + 8, width.to_u32())
+        set_u32(scissor + 12, height.to_u32())
+        Vk.cmd_scissor(cb, 0, 1, scissor)
+        let layout = get_u64(vk + V_PIPE_LAYOUT)
+        let bound = arena + 1800
+        for i in 0..draws.len() {
+            let d = draws[i]
+            // VK_PIPELINE_BIND_POINT_GRAPHICS
+            Vk.cmd_bind_pipeline(cb, 0, get_u64(vk + if d.texture == 0 { V_SOLID } else { V_TEXTURED }))
+            if d.texture != 0 {
+                set_u64(bound, sets[i])
+                Vk.cmd_bind_sets(cb, 0, layout, 0, 1, bound, 0, 0)
+            }
+            push_shape(vk, d, width, height)
+            Vk.cmd_push(cb, layout, STAGE_VERTEX | STAGE_FRAGMENT, 0, PUSH_SIZE.to_u32(), get_u64(vk + V_PUSH))
+            Vk.cmd_draw(cb, 4, 1, 0, 0)
+        }
+        Vk.cmd_end_pass(cb)
+        // Back to whoever reads them next: the display, and the clients.
+        barrier(vk, change, get_u64(target + TG_IMAGE), ACCESS_COLOR_WRITE, 0, LAYOUT_GENERAL, LAYOUT_GENERAL, family, FAMILY_FOREIGN)
+        Vk.cmd_barrier(cb, PIPE_COLOR, PIPE_BOTTOM, 0, 0, 0, 0, 0, 1, change)
+        for image in borrowed {
+            barrier(vk, change, image, ACCESS_SHADER_READ, 0, LAYOUT_SAMPLED, LAYOUT_GENERAL, family, FAMILY_FOREIGN)
+            Vk.cmd_barrier(cb, PIPE_FRAGMENT, PIPE_BOTTOM, 0, 0, 0, 0, 0, 1, change)
+        }
+        let _ = Vk.end(cb)
+        let submit = vk_struct(vk, 2000, ST_SUBMIT)
+        let commands = arena + 2200
+        set_u64(commands, cb)
+        set_u32(submit + SUBMIT_COUNT, 1)
+        set_u64(submit + SUBMIT_COMMANDS, commands)
+        let fence = get_u64(vk + V_FENCE)
+        fine = Vk.submit(get_u64(vk + V_QUEUE), 1, submit, fence) == 0
+        if fine {
+            // Until the display can wait for the GPU itself, we do. One second at most.
+            fine = Vk.wait_for_fences(device, 1, vk + V_FENCE, 1, 1000000000) == 0
+            let _ = Vk.reset_fences(device, 1, vk + V_FENCE)
+        }
+    }
+
+    for view in views {
+        Vk.destroy_view(device, view, 0)
+    }
+    let _ = Vk.reset_descriptor_pool(device, get_u64(vk + V_DESC_POOL), 0)
+    fine
+}

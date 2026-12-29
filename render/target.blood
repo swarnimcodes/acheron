@@ -1,0 +1,204 @@
+/// Screen buffers as Vulkan sees them: each is imported once and kept until it goes.
+namespace acheron
+
+// One screen buffer imported into Vulkan: byte offsets.
+const TG_BUFFER: u64 = 0
+const TG_IMAGE: u64 = 8
+const TG_MEMORY: u64 = 16
+const TG_VIEW: u64 = 24
+const TG_FRAMEBUFFER: u64 = 32
+const TG_NEXT: u64 = 40
+const TG_SIZE: u64 = 48
+const DRM_XRGB8888: u32 = 0x34325258
+const DRM_ARGB8888: u32 = 0x34325241
+
+fn free_target(vk: u64, target: u64) needs { Libc, Vk, std.Unsafe } {
+    let device = get_u64(vk + V_DEVICE)
+    if get_u64(target + TG_FRAMEBUFFER) != 0 { Vk.destroy_framebuffer(device, get_u64(target + TG_FRAMEBUFFER), 0) }
+    if get_u64(target + TG_VIEW) != 0 { Vk.destroy_view(device, get_u64(target + TG_VIEW), 0) }
+    if get_u64(target + TG_IMAGE) != 0 { Vk.destroy_image(device, get_u64(target + TG_IMAGE), 0) }
+    if get_u64(target + TG_MEMORY) != 0 { Vk.free_memory(device, get_u64(target + TG_MEMORY), 0) }
+    Libc.free(target)
+}
+
+/// The screen buffer went: forget what was made for it.
+fn drop_target(server: u64, record: u64) needs { Libc, Vk, Wl, std.Unsafe } {
+    let vk = get_u64(server + S_VK)
+    let target = get_u64(record + R_DATA)
+    let link = vk + V_TARGETS
+    while get_u64(link) != 0 {
+        if get_u64(link) == target {
+            set_u64(link, get_u64(target + TG_NEXT))
+            break
+        }
+        link = get_u64(link) + TG_NEXT
+    }
+    free_target(vk, target)
+    retire(record)
+}
+
+fn image_view(vk: u64, image: u64, format: u32, opaque: bool) -> u64 needs { Libc, Vk, std.Unsafe } {
+    let info = vk_struct(vk, 3072, ST_VIEW)
+    set_u64(info + VIEW_IMAGE, image)
+    set_u32(info + VIEW_TYPE, VIEW_2D)
+    set_u32(info + VIEW_FORMAT, format)
+    // A format without alpha may hold anything there.
+    if opaque { set_u32(info + VIEW_SWIZZLE_A, SWIZZLE_ONE) }
+    // VK_IMAGE_ASPECT_COLOR_BIT
+    set_u32(info + VIEW_ASPECT, 1)
+    set_u32(info + VIEW_LEVELS, 1)
+    set_u32(info + VIEW_LAYERS, 1)
+    let out = get_u64(vk + V_ARENA) + 3584
+    made(Vk.create_view(get_u64(vk + V_DEVICE), info, 0, out), out)
+}
+
+/// An image on the memory of a screen buffer described by `attribs`, or zero. Creation is
+/// tried with both ways of viewing the format first, which some layouts were chosen for.
+fn import_image(vk: u64, attribs: u64) -> u64 needs { Libc, Vk, std.Unsafe } {
+    let arena = get_u64(vk + V_ARENA)
+    vk_zero(arena, ARENA_SIZE)
+    let planes = get_i32(attribs + DMABUF_PLANES).to_u32()
+    let layouts = arena + 1024
+    for i in 0..planes.to_u64() {
+        let at = layouts + i * PLANE_LAYOUT_SIZE
+        set_u64(at + PLANE_LAYOUT_OFFSET, get_u32(attribs + DMABUF_OFFSET + i * 4).to_u64())
+        set_u64(at + PLANE_LAYOUT_PITCH, get_u32(attribs + DMABUF_STRIDE + i * 4).to_u64())
+    }
+    let formats = arena + 1536
+    set_u32(formats, FORMAT_BGRA)
+    set_u32(formats + 4, FORMAT_BGRA_SRGB)
+    let list = arena + 1600
+    set_u32(list, ST_FORMAT_LIST)
+    set_u32(list + FORMAT_LIST_COUNT, 2)
+    set_u64(list + FORMAT_LIST_FORMATS, formats)
+    let modifier = arena + 1700
+    set_u32(modifier, ST_MODIFIER)
+    set_u64(modifier + MODIFIER_VALUE, get_u64(attribs + DMABUF_MODIFIER))
+    set_u32(modifier + MODIFIER_PLANES, planes)
+    set_u64(modifier + MODIFIER_LAYOUTS, layouts)
+    let external = arena + 1850
+    set_u32(external, ST_EXTERNAL_IMAGE)
+    set_u64(external + EXTERNAL_IMAGE_NEXT, modifier)
+    set_u32(external + EXTERNAL_IMAGE_HANDLES, HANDLE_DMA_BUF)
+    let info = arena + 2000
+    set_u32(info, ST_IMAGE)
+    set_u64(info + IMAGE_NEXT, external)
+    // VK_IMAGE_TYPE_2D
+    set_u32(info + IMAGE_TYPE, 1)
+    set_u32(info + IMAGE_FORMAT, FORMAT_BGRA)
+    set_u32(info + IMAGE_WIDTH, get_i32(attribs + DMABUF_WIDTH).to_u32())
+    set_u32(info + IMAGE_HEIGHT, get_i32(attribs + DMABUF_HEIGHT).to_u32())
+    set_u32(info + IMAGE_DEPTH, 1)
+    set_u32(info + IMAGE_LEVELS, 1)
+    set_u32(info + IMAGE_LAYERS, 1)
+    set_u32(info + IMAGE_SAMPLES, 1)
+    set_u32(info + IMAGE_TILING, TILING_MODIFIER)
+    set_u32(info + IMAGE_USAGE, USAGE_COLOR)
+    let device = get_u64(vk + V_DEVICE)
+    let out = arena + 2200
+    set_u32(info + IMAGE_FLAGS, FLAG_MUTABLE)
+    set_u64(modifier + MODIFIER_NEXT, list)
+    let image = made(Vk.create_image(device, info, 0, out), out)
+    if image != 0 { return image }
+    set_u32(info + IMAGE_FLAGS, 0)
+    set_u64(modifier + MODIFIER_NEXT, 0)
+    made(Vk.create_image(device, info, 0, out), out)
+}
+
+/// The first memory type among `allowed`, preferring the GPU's own.
+fn memory_type(vk: u64, allowed: u32) -> u32 needs { Libc, Vk, std.Unsafe } {
+    let at = alloc(MEMORY_PROPERTIES_SIZE)
+    Vk.get_memory_properties(get_u64(vk + V_PHYSICAL), at)
+    let chosen: u32 = 0
+    let found = false
+    for i in 0..get_u32(at + MEMORY_TYPE_COUNT) {
+        if allowed & (1u32 << i) == 0 { continue }
+        let flags = get_u32(at + MEMORY_TYPES + i.to_u64() * MEMORY_TYPE_SIZE + MEMORY_TYPE_FLAGS)
+        if !found || flags & MEMORY_DEVICE_LOCAL != 0 {
+            chosen = i
+            found = true
+        }
+        if flags & MEMORY_DEVICE_LOCAL != 0 { break }
+    }
+    Libc.free(at)
+    chosen
+}
+
+/// What draws into `buffer`, made the first time the buffer is seen. Zero if it cannot be.
+fn target_for(server: u64, vk: u64, buffer: u64) -> u64 needs { Libc, Vk, Wl, Wlr, std.Unsafe } {
+    let target = get_u64(vk + V_TARGETS)
+    while target != 0 {
+        if get_u64(target + TG_BUFFER) == buffer { return target }
+        target = get_u64(target + TG_NEXT)
+    }
+    let attribs = server + S_DMABUF
+    if !Wlr.buffer_get_dmabuf(buffer, attribs) {
+        note(server, NOTE_NO_DMABUF, 0)
+        return 0
+    }
+    let format = get_u32(attribs + DMABUF_FORMAT)
+    if format != DRM_XRGB8888 && format != DRM_ARGB8888 {
+        note(server, NOTE_FORMAT, format.to_u64())
+        return 0
+    }
+    let device = get_u64(vk + V_DEVICE)
+    let out = get_u64(vk + V_ARENA) + 3584
+    target = alloc(TG_SIZE)
+    set_u64(target + TG_BUFFER, buffer)
+    let image = import_image(vk, attribs)
+    set_u64(target + TG_IMAGE, image)
+    if image == 0 {
+        note(server, NOTE_IMAGE, get_u64(attribs + DMABUF_MODIFIER))
+        free_target(vk, target)
+        return 0
+    }
+    let requirements = get_u64(vk + V_ARENA) + 3072
+    Vk.image_requirements(device, image, requirements)
+    let bytes = get_u64(requirements + REQUIREMENTS_BYTES)
+    let kind = memory_type(vk, get_u32(requirements + REQUIREMENTS_TYPES))
+    // Vulkan closes the descriptor it is given when the memory is freed.
+    let fd = Libc.dup(get_i32(attribs + DMABUF_FD))
+    let dedicated = vk_struct(vk, 2048, ST_DEDICATED)
+    set_u64(dedicated + DEDICATED_IMAGE, image)
+    let import = vk_struct(vk, 2304, ST_IMPORT_FD)
+    set_u64(import + IMPORT_FD_NEXT, dedicated)
+    set_u32(import + IMPORT_FD_HANDLE, HANDLE_DMA_BUF)
+    set_i32(import + IMPORT_FD_FD, fd)
+    let info = vk_struct(vk, 2560, ST_ALLOCATE)
+    set_u64(info + ALLOCATE_NEXT, import)
+    set_u64(info + ALLOCATE_BYTES, bytes)
+    set_u32(info + ALLOCATE_TYPE, kind)
+    let memory = made(Vk.allocate_memory(device, info, 0, out), out)
+    set_u64(target + TG_MEMORY, memory)
+    if memory == 0 {
+        note(server, NOTE_MEMORY, get_u64(attribs + DMABUF_MODIFIER))
+        let _ = Libc.close(fd)
+        free_target(vk, target)
+        return 0
+    }
+    if Vk.bind_image_memory(device, image, memory, 0) != 0 {
+        note(server, NOTE_BIND, get_u64(attribs + DMABUF_MODIFIER))
+        free_target(vk, target)
+        return 0
+    }
+    set_u64(target + TG_VIEW, image_view(vk, image, FORMAT_BGRA, false))
+    let frame = vk_struct(vk, 2560, ST_FRAMEBUFFER)
+    set_u64(frame + FRAMEBUFFER_PASS, get_u64(vk + V_PASS))
+    set_u32(frame + FRAMEBUFFER_COUNT, 1)
+    set_u64(frame + FRAMEBUFFER_VIEWS, target + TG_VIEW)
+    set_u32(frame + FRAMEBUFFER_WIDTH, get_i32(attribs + DMABUF_WIDTH).to_u32())
+    set_u32(frame + FRAMEBUFFER_HEIGHT, get_i32(attribs + DMABUF_HEIGHT).to_u32())
+    set_u32(frame + FRAMEBUFFER_LAYERS, 1)
+    set_u64(target + TG_FRAMEBUFFER, made(Vk.create_framebuffer(device, frame, 0, out), out))
+    if get_u64(target + TG_VIEW) == 0 || get_u64(target + TG_FRAMEBUFFER) == 0 {
+        note(server, NOTE_FRAMEBUFFER, get_u64(attribs + DMABUF_MODIFIER))
+        free_target(vk, target)
+        return 0
+    }
+    set_u64(target + TG_NEXT, get_u64(vk + V_TARGETS))
+    set_u64(vk + V_TARGETS, target)
+    let record = new_record(server, KIND_SERVER, buffer)
+    set_u64(record + R_DATA, target)
+    listen(record, buffer + BUFFER_EV_DESTROY, T_TARGET_GONE)
+    target
+}

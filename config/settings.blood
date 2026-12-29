@@ -77,31 +77,6 @@ fn write_settings(server: u64, s: Settings) needs { Libc, Xk, std.Unsafe, std.sy
     keep_name(server, S_XKB_OPTIONS, s.keyboard_options)
 }
 
-/// Gives a real keyboard the configured keymap and repeat. A virtual one brings its own.
-fn configure_keyboard(server: u64, keyboard: u64) needs { Wlr, Xk, std.Unsafe } {
-    let context = Xk.context_new(0)
-    if context == 0 { return }
-    // struct xkb_rule_names: rules, model, layout, variant, options. A null one means the
-    // XKB_DEFAULT_* variable, or else xkbcommon's default.
-    let names = server + S_SCRATCH
-    set_u64(names, 0)
-    set_u64(names + 8, 0)
-    set_u64(names + 16, get_u64(server + S_XKB_LAYOUT))
-    set_u64(names + 24, get_u64(server + S_XKB_VARIANT))
-    set_u64(names + 32, get_u64(server + S_XKB_OPTIONS))
-    let keymap = Xk.keymap_new_from_names(context, names, 0)
-    // xkbcommon has already said what is wrong with the names.
-    if keymap == 0 {
-        keymap = Xk.keymap_new_from_names(context, 0, 0)
-    }
-    if keymap != 0 {
-        let _ = Wlr.keyboard_set_keymap(keyboard, keymap)
-        Xk.keymap_unref(keymap)
-    }
-    Xk.context_unref(context)
-    Wlr.keyboard_set_repeat_info(keyboard, get_u64(server + S_REPEAT_RATE).to_u32().to_i32(), get_u64(server + S_REPEAT_DELAY).to_u32().to_i32())
-}
-
 /// Watches the config file's folder, since editors often replace the file rather than write to
 /// it. Without the folder there is nothing to watch, and `reload` is the way.
 fn watch_config(server: u64, path: str) needs { Libc, Wl, std.Unsafe, std.sys.Stdio } {

@@ -1,0 +1,67 @@
+/// Screens arriving, and tools such as `wlr-randr` setting them.
+namespace acheron
+
+fn on_new_output(server: u64, output: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    if !Wlr.output_init_render(output, get_u64(server + S_ALLOCATOR), get_u64(server + S_RENDERER)) { return }
+    let state = alloc(OUTPUT_STATE_SIZE)
+    Wlr.output_state_init(state)
+    Wlr.output_state_set_enabled(state, true)
+    let mode = Wlr.output_preferred_mode(output)
+    if mode != 0 { Wlr.output_state_set_mode(state, mode) }
+    let _ = Wlr.output_commit_state(output, state)
+    Wlr.output_state_finish(state)
+    Libc.free(state)
+    let record = new_record(server, KIND_OUTPUT, output)
+    set_u64(record + R_DATA, alloc(STATS_SIZE))
+    listen(record, output + OUTPUT_EV_FRAME, T_FRAME)
+    listen(record, output + OUTPUT_EV_PRESENT, T_PRESENT)
+    listen(record, output + OUTPUT_EV_REQUEST_STATE, T_REQUEST_STATE)
+    listen(record, output + OUTPUT_EV_DESTROY, T_OUTPUT_DESTROY)
+    let placed = Wlr.output_layout_add_auto(get_u64(server + S_LAYOUT), output)
+    let scene_output = Wlr.scene_output_create(get_u64(server + S_SCENE), output)
+    Wlr.scene_output_layout_add(get_u64(server + S_SCENE_LAYOUT), placed, scene_output)
+    set_u64(record + R_EXTRA, scene_output)
+    set_u64(output + OUTPUT_DATA, scene_output)
+    push_event(server, Event { kind: E_OUTPUT_NEW, record })
+}
+
+/// Each applies one head of a requested configuration, or only tests it.
+fn apply_head(server: u64, head: u64, only_test: bool) -> bool needs { Libc, Wlr, std.Unsafe } {
+    let output = get_u64(head + HEAD_OUTPUT)
+    let enabled = get_u8(head + HEAD_ENABLED) != 0
+    let state = alloc(OUTPUT_STATE_SIZE)
+    Wlr.output_state_init(state)
+    Wlr.output_head_apply(head + HEAD_STATE, state)
+    let fine = if only_test { Wlr.output_test_state(output, state) } else { Wlr.output_commit_state(output, state) }
+    Wlr.output_state_finish(state)
+    Libc.free(state)
+    if only_test || !fine { return fine }
+    let layout = get_u64(server + S_LAYOUT)
+    let at = server + S_SCRATCH
+    Wlr.output_layout_get_box(layout, output, at)
+    let placed_before = get_box(at).w != 0
+    if !enabled {
+        if placed_before { Wlr.output_layout_remove(layout, output) }
+        return true
+    }
+    let placed = Wlr.output_layout_add(layout, output, get_i32(head + HEAD_X), get_i32(head + HEAD_Y))
+    if !placed_before {
+        let scene_output = scene_output_of(server, output)
+        if scene_output != 0 { Wlr.scene_output_layout_add(get_u64(server + S_SCENE_LAYOUT), placed, scene_output) }
+    }
+    true
+}
+
+fn on_output_configuration(server: u64, config: u64, only_test: bool) needs { Libc, Wlr, std.Unsafe } {
+    let list = config + CONFIG_HEADS
+    let fine = true
+    // A list's links: previous, then next.
+    let link = get_u64(list + 8)
+    while link != list {
+        if !apply_head(server, link - HEAD_LINK, only_test) { fine = false }
+        link = get_u64(link + 8)
+    }
+    if fine { Wlr.output_config_succeeded(config) } else { Wlr.output_config_failed(config) }
+    Wlr.output_config_destroy(config)
+    if !only_test { push_event(server, Event { kind: E_OUTPUT_CHANGED, record: get_u64(server + S_RECORD) }) }
+}

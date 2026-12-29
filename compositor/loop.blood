@@ -40,57 +40,6 @@ fn set_colour(at: u64, rgb: u32) needs { std.Unsafe } {
     set_f32(at + 12, 1.0)
 }
 
-fn Compositor.output_box(c: Compositor, output: u64) -> Box needs { Wlr, std.Unsafe } {
-    let at = c.server + S_SCRATCH
-    Wlr.output_layout_get_box(get_u64(c.server + S_LAYOUT), output, at)
-    get_box(at)
-}
-
-/// Tells tools such as `wlr-randr` how the outputs are set.
-fn Compositor.publish_outputs(c: Compositor) needs { Wlr, std.Unsafe } {
-    let config = Wlr.output_config_create()
-    for record in c.outputs {
-        let output = get_u64(record + R_PTR)
-        let head = Wlr.output_config_head_create(config, output)
-        let box = c.output_box(output)
-        set_i32(head + HEAD_X, box.x)
-        set_i32(head + HEAD_Y, box.y)
-    }
-    Wlr.output_manager_set(get_u64(c.server + S_OUTPUT_MANAGER), config)
-}
-
-/// Places every layer surface, and takes what panels reserve out of each screen.
-fn Compositor.arrange_layers(mut c: Compositor) needs { Wlr, std.Unsafe } {
-    for record in c.outputs {
-        let output = get_u64(record + R_PTR)
-        let full = c.output_box(output)
-        // Turned off.
-        if full.w == 0 {
-            c.model.remove_screen(record)
-            continue
-        }
-        let at = c.server + S_SCRATCH + 16
-        set_box(at, full)
-        set_box(at + 16, full)
-        // Those that reserve space are placed first.
-        for reserving in [true, false] {
-            for layer in c.layers {
-                let surface = get_u64(layer + R_PTR)
-                if get_u64(layer + R_ALIVE) != 1 || get_u64(surface + LAYER_OUTPUT) != output { continue }
-                if get_u8(surface + LAYER_INITIAL_COMMIT) == 0 && get_u64(layer + R_MAPPED) == 0 { continue }
-                if (get_i32(surface + LAYER_CURRENT_EXCLUSIVE) > 0) != reserving { continue }
-                Wlr.scene_layer_configure(get_u64(layer + R_EXTRA), at, at + 16)
-            }
-        }
-        c.model.set_screen(record, full, get_box(at + 16))
-    }
-    fit_backdrop(c.server)
-    for record in c.lock_surfaces {
-        if get_u64(record + R_ALIVE) == 1 { fit_lock_surface(record) }
-    }
-    c.publish_outputs()
-}
-
 /// The surface that should have the keyboard: a panel that demands it, else the panel the
 /// user clicked, else the focused window.
 fn Compositor.wants_keyboard(c: Compositor) -> u64 needs { std.Unsafe } {

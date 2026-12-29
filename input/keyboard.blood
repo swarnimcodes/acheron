@@ -1,0 +1,122 @@
+/// Keys: bindings, what the focused window is sent, and the keymap a keyboard is given.
+namespace acheron
+
+fn add_keyboard(server: u64, keyboard: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_INPUT, keyboard)
+    listen(record, keyboard + KEYBOARD_EV_KEY, T_KEY)
+    listen(record, keyboard + KEYBOARD_EV_MODIFIERS, T_MODIFIERS)
+    // The input device is the keyboard's first field.
+    listen(record, keyboard + INPUT_EV_DESTROY, T_INPUT_DESTROY)
+    Wlr.seat_set_keyboard(get_u64(server + S_SEAT), keyboard)
+}
+
+fn taken_bit(server: u64, code: u32) -> (u64, u64) {
+    let c = code.to_u64() % (TAKEN_WORDS * 64)
+    (server + S_TAKEN + c / 64 * 8, 1u64 << (c % 64))
+}
+
+/// Gives the keyboard to `surface`. Keys taken as shortcuts are left out of those reported as
+/// held: their release is swallowed, so the window would think them down for good.
+fn give_keyboard(server: u64, surface: u64) needs { Wlr, std.Unsafe } {
+    let seat = get_u64(server + S_SEAT)
+    let keyboard = Wlr.seat_get_keyboard(seat)
+    if keyboard == 0 {
+        Wlr.seat_keyboard_notify_enter(seat, surface, 0, 0, 0)
+        return
+    }
+    let n = 0u64
+    for i in 0..get_u64(keyboard + KEYBOARD_NUM_KEYCODES) {
+        let code = get_u32(keyboard + KEYBOARD_KEYCODES + i * 4)
+        let (word, bit) = taken_bit(server, code)
+        if get_u64(word) & bit != 0 { continue }
+        set_u32(server + S_ENTER + n * 4, code)
+        n += 1
+    }
+    Wlr.seat_keyboard_notify_enter(seat, surface, server + S_ENTER, n, keyboard + KEYBOARD_MODIFIERS)
+}
+
+fn notify_activity(server: u64) needs { Wlr, std.Unsafe } {
+    Wlr.idle_notify_activity(get_u64(server + S_IDLE), get_u64(server + S_SEAT))
+}
+
+fn on_key(server: u64, record: u64, event: u64) needs { Libc, Wlr, Xk, std.Unsafe } {
+    let keyboard = get_u64(record + R_PTR)
+    let code = get_u32(event + KEY_CODE)
+    let state = get_u32(event + KEY_STATE)
+    let time = get_u32(event + KEY_TIME)
+    let (word, bit) = taken_bit(server, code)
+    notify_activity(server)
+    if state == PRESSED {
+        let xkb = get_u64(keyboard + KEYBOARD_XKB_STATE)
+        // What the key types as things stand, which is how VT switching arrives.
+        let out = server + S_SCRATCH
+        let n = Xk.state_key_get_syms(xkb, code + 8, out)
+        let syms = get_u64(out)
+        for i in 0..std.num.max(n, 0).to_u64() {
+            let sym = get_u32(syms + i * 4)
+            if sym >= KEYSYM_VT_FIRST && sym <= KEYSYM_VT_LAST {
+                let session = get_u64(server + S_SESSION)
+                if session != 0 {
+                    let _ = Wlr.session_change_vt(session, sym - KEYSYM_VT_FIRST + 1)
+                }
+                set_u64(word, get_u64(word) | bit)
+                return
+            }
+        }
+        // Bindings name the unshifted key: Shift with 1, not "!".
+        let held = Wlr.keyboard_get_modifiers(keyboard) & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_LOGO)
+        // A locked screen takes no commands.
+        if held != 0 && get_u64(server + S_LOCKED) == 0 {
+            let keymap = Xk.state_get_keymap(xkb)
+            if Xk.keymap_key_get_syms_by_level(keymap, code + 8, Xk.state_key_get_layout(xkb, code + 8), 0, out) > 0 {
+                let sym = Xk.keysym_to_lower(get_u32(get_u64(out)))
+                let table = get_u64(server + S_BINDINGS)
+                for i in 0..get_u64(server + S_BINDINGS_LEN) {
+                    let at = table + i * BINDING_SIZE
+                    if get_u32(at) != held || get_u32(at + 4) != sym { continue }
+                    push_event(server, Event { kind: E_ACTION, record: 0, a: get_u32(at + 8).to_u64(), b: get_u32(at + 12).to_u64() })
+                    set_u64(word, get_u64(word) | bit)
+                    return
+                }
+            }
+        }
+    } else if get_u64(word) & bit != 0 {
+        set_u64(word, get_u64(word) & (0xffffffffffffffffu64 ^ bit))
+        return
+    }
+    let seat = get_u64(server + S_SEAT)
+    Wlr.seat_set_keyboard(seat, keyboard)
+    Wlr.seat_keyboard_notify_key(seat, time, code, state)
+}
+
+fn on_modifiers(server: u64, record: u64) needs { Wlr, std.Unsafe } {
+    let keyboard = get_u64(record + R_PTR)
+    let seat = get_u64(server + S_SEAT)
+    Wlr.seat_set_keyboard(seat, keyboard)
+    Wlr.seat_keyboard_notify_modifiers(seat, keyboard + KEYBOARD_MODIFIERS)
+}
+
+/// Gives a real keyboard the configured keymap and repeat. A virtual one brings its own.
+fn configure_keyboard(server: u64, keyboard: u64) needs { Wlr, Xk, std.Unsafe } {
+    let context = Xk.context_new(0)
+    if context == 0 { return }
+    // struct xkb_rule_names: rules, model, layout, variant, options. A null one means the
+    // XKB_DEFAULT_* variable, or else xkbcommon's default.
+    let names = server + S_SCRATCH
+    set_u64(names, 0)
+    set_u64(names + 8, 0)
+    set_u64(names + 16, get_u64(server + S_XKB_LAYOUT))
+    set_u64(names + 24, get_u64(server + S_XKB_VARIANT))
+    set_u64(names + 32, get_u64(server + S_XKB_OPTIONS))
+    let keymap = Xk.keymap_new_from_names(context, names, 0)
+    // xkbcommon has already said what is wrong with the names.
+    if keymap == 0 {
+        keymap = Xk.keymap_new_from_names(context, 0, 0)
+    }
+    if keymap != 0 {
+        let _ = Wlr.keyboard_set_keymap(keyboard, keymap)
+        Xk.keymap_unref(keymap)
+    }
+    Xk.context_unref(context)
+    Wlr.keyboard_set_repeat_info(keyboard, get_u64(server + S_REPEAT_RATE).to_u32().to_i32(), get_u64(server + S_REPEAT_DELAY).to_u32().to_i32())
+}

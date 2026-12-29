@@ -1,0 +1,30 @@
+/// Saying, once, why a frame was not ours to draw.
+namespace acheron
+
+// Why a frame was left to wlroots, or that the first one of ours was not.
+const NOTE_DRAWING: u64 = 0
+const NOTE_TRANSFORM: u64 = 1
+const NOTE_SWAPCHAIN: u64 = 2
+const NOTE_NO_DMABUF: u64 = 3
+const NOTE_FORMAT: u64 = 4
+const NOTE_IMAGE: u64 = 5
+const NOTE_MEMORY: u64 = 6
+const NOTE_BIND: u64 = 7
+const NOTE_FRAMEBUFFER: u64 = 8
+const NOTE_PAINT: u64 = 9
+const NOTE_COMMIT: u64 = 10
+
+/// Has the main loop say it, the first time only.
+fn note(server: u64, what: u64, value: u64) needs { Libc, std.Unsafe } {
+    let said = get_u64(server + S_NOTED)
+    let bit = 1u64 << what
+    if said & bit != 0 { return }
+    set_u64(server + S_NOTED, said | bit)
+    push_event(server, Event { kind: E_RENDER_NOTE, record: 0, a: what, b: value })
+}
+
+fn render_note(what: u64, value: u64) -> str {
+    if what == NOTE_DRAWING { return "our renderer is drawing, into buffers of layout $value" }
+    let why = if what == NOTE_TRANSFORM { "the screen is rotated" } else if what == NOTE_SWAPCHAIN { "no screen buffer could be got" } else if what == NOTE_NO_DMABUF { "the screen buffer has no GPU handle" } else if what == NOTE_FORMAT { "the screen buffer's format is not one we draw" } else if what == NOTE_IMAGE { "Vulkan would not make an image for the screen buffer" } else if what == NOTE_MEMORY { "Vulkan would not import the screen buffer's memory" } else if what == NOTE_BIND { "the screen buffer's memory would not bind" } else if what == NOTE_FRAMEBUFFER { "no framebuffer could be made" } else if what == NOTE_PAINT { "a window's image could not be drawn, or the GPU did not finish" } else { "the screen refused the frame" }
+    "wlroots is drawing: $why ($value)"
+}

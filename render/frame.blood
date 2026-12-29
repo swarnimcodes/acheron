@@ -1,5 +1,25 @@
-/// Turning the scene into what to draw, and handing the result to the screen.
+/// Our own renderer: it draws a whole frame from the scene into the screen's buffer, so that
+/// what a window looks like is decided here. This is the scene's side of it: what to draw, and
+/// handing the result to the screen.
+///
+/// Every frame is drawn in full, and the CPU waits for the GPU before handing it over. What it
+/// cannot draw (YUV video, a rotated screen) is left to wlroots' renderer, frame by frame.
 namespace acheron
+
+/// Draws what changed. wlroots skips the work when nothing did.
+fn on_frame(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe, Vk, Wl } {
+    let scene_output = get_u64(record + R_EXTRA)
+    if scene_output == 0 { return }
+    if get_u64(server + S_STATS) != 0 {
+        timed_commit(server, record, scene_output)
+    } else {
+        let _ = commit_output(server, record, scene_output)
+    }
+    let now = server + S_SCRATCH
+    // CLOCK_MONOTONIC
+    let _ = Libc.clock_gettime(1, now)
+    Wlr.scene_output_send_frame_done(scene_output, now)
+}
 
 /// Where a walk of the scene is.
 @derive(Copy)

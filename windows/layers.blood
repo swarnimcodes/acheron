@@ -1,0 +1,40 @@
+/// Layer surfaces: panels, wallpapers and launchers.
+namespace acheron
+
+fn on_layer_popup(record: u64, popup: u64) needs { Wlr, std.Unsafe } {
+    let base = get_u64(popup + POPUP_BASE)
+    set_u64(base + XDG_SURFACE_DATA, Wlr.scene_xdg_surface_create(get_u64(record + R_TREE), base))
+}
+
+/// `zwlr_layer_shell_v1`'s four layers, as ours.
+fn layer_tree(server: u64, layer: u32) -> u64 needs { std.Unsafe } {
+    let which = if layer == 0 { TREE_BACKGROUND } else if layer == 1 { TREE_BOTTOM } else if layer == 2 { TREE_TOP } else { TREE_OVERLAY }
+    tree_of(server, which)
+}
+
+fn on_new_layer(server: u64, surface: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_LAYER, surface)
+    let helper = Wlr.scene_layer_surface_create(layer_tree(server, get_u32(surface + LAYER_PENDING_LAYER)), surface)
+    let tree = get_u64(helper + SCENE_LAYER_TREE)
+    set_u64(tree + TREE_NODE + NODE_DATA, record)
+    set_u64(record + R_TREE, tree)
+    set_u64(record + R_EXTRA, helper)
+    let wl = get_u64(surface + LAYER_SURFACE)
+    listen(record, wl + SURFACE_EV_COMMIT, T_LAYER_COMMIT)
+    listen(record, wl + SURFACE_EV_MAP, T_LAYER_MAP)
+    listen(record, wl + SURFACE_EV_UNMAP, T_LAYER_UNMAP)
+    listen(record, surface + LAYER_EV_DESTROY, T_LAYER_DESTROY)
+    listen(record, surface + LAYER_EV_NEW_POPUP, T_LAYER_POPUP)
+    // The main loop picks an output for a surface that named none, before it is configured.
+    push_event(server, Event { kind: E_LAYER_NEW, record })
+}
+
+fn on_layer_commit(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe } {
+    let surface = get_u64(record + R_PTR)
+    let committed = get_u32(surface + LAYER_CURRENT_COMMITTED)
+    let initial = get_u8(surface + LAYER_INITIAL_COMMIT) != 0
+    if !initial && committed == 0 { return }
+    let tree = get_u64(record + R_TREE)
+    Wlr.node_reparent(tree + TREE_NODE, layer_tree(server, get_u32(surface + LAYER_CURRENT_LAYER)))
+    push_event(server, Event { kind: E_LAYER_CHANGED, record })
+}

@@ -1,0 +1,26 @@
+/// Programs keeping the screen awake, and asking to be brought forward.
+namespace acheron
+
+fn on_new_inhibitor(server: u64, inhibitor: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_INHIBITOR, inhibitor)
+    listen(record, inhibitor + INHIBITOR_EV_DESTROY, T_INHIBITOR_DESTROY)
+    set_u64(server + S_INHIBITORS, get_u64(server + S_INHIBITORS) + 1)
+    Wlr.idle_set_inhibited(get_u64(server + S_IDLE), true)
+}
+
+fn on_inhibitor_destroy(server: u64, record: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let left = get_u64(server + S_INHIBITORS) - 1
+    set_u64(server + S_INHIBITORS, left)
+    Wlr.idle_set_inhibited(get_u64(server + S_IDLE), left != 0)
+    retire(record)
+}
+
+fn on_request_activate(server: u64, event: u64) needs { Libc, Wlr, std.Unsafe } {
+    let surface = Wlr.xdg_surface_from_surface(get_u64(event + ACTIVATE_SURFACE))
+    if surface == 0 { return }
+    let inner = get_u64(surface + XDG_SURFACE_DATA)
+    if inner == 0 { return }
+    let tree = get_u64(inner + TREE_NODE + NODE_PARENT)
+    let record = get_u64(tree + TREE_NODE + NODE_DATA)
+    if record != 0 && get_u64(record + R_KIND) == KIND_VIEW { push_event(server, Event { kind: E_ACTIVATE, record }) }
+}

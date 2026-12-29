@@ -87,11 +87,9 @@ pub const S_DMABUF: u64 = 808
 /// One bit for each `NOTE_*` already said.
 pub const S_NOTED: u64 = 960
 pub const SERVER_SIZE: u64 = 1024
-
 pub const GRAB_NONE: u64 = 0
 pub const GRAB_MOVE: u64 = 1
 pub const GRAB_RESIZE: u64 = 2
-
 // A record: byte offsets. It outlives its object until the main loop has seen it die.
 pub const R_KIND: u64 = 0
 pub const R_ALIVE: u64 = 8
@@ -112,7 +110,6 @@ pub const R_DATA: u64 = 112
 /// Set on a view that is an X11 window.
 pub const R_X11: u64 = 120
 pub const RECORD_SIZE: u64 = 128
-
 pub const KIND_SERVER: u64 = 1
 pub const KIND_OUTPUT: u64 = 2
 pub const KIND_INPUT: u64 = 3
@@ -126,7 +123,6 @@ pub const KIND_INHIBITOR: u64 = 10
 /// The listeners on an X11 window's surface, which it has only for a while.
 pub const KIND_X_SURFACE: u64 = 11
 pub const KIND_CONSTRAINT: u64 = 12
-
 // A listener block: a `wl_listener` (link and function), then what it is for.
 const L_NOTIFY: u64 = 16
 const L_TAG: u64 = 24
@@ -164,7 +160,6 @@ pub const E_RELOAD: u64 = 18
 pub const E_STATS: u64 = 19
 /// Something to say about our renderer: which `NOTE_*`, and a number that goes with it.
 pub const E_RENDER_NOTE: u64 = 20
-
 const EVENT_SIZE: u64 = 32
 
 fn push_event(server: u64, event: Event) needs { Libc, std.Unsafe } {

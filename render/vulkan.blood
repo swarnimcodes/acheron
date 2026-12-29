@@ -1,0 +1,227 @@
+/// The renderer's Vulkan objects, made once on the device wlroots lends: the shaders' pipelines
+/// and what they need.
+namespace acheron
+
+// The renderer's own block: byte offsets.
+const V_DEVICE: u64 = 0
+const V_PHYSICAL: u64 = 8
+const V_QUEUE: u64 = 16
+const V_FAMILY: u64 = 24
+const V_CB: u64 = 40
+const V_FENCE: u64 = 48
+const V_SAMPLER: u64 = 56
+const V_SET_LAYOUT: u64 = 64
+const V_PIPE_LAYOUT: u64 = 72
+const V_DESC_POOL: u64 = 80
+const V_PASS: u64 = 88
+const V_SOLID: u64 = 96
+const V_TEXTURED: u64 = 104
+const V_TARGETS: u64 = 112
+/// Room to build the structs Vulkan is given.
+const V_ARENA: u64 = 120
+/// The shape being drawn, as the shaders take it.
+const V_PUSH: u64 = 128
+const V_SIZE: u64 = 136
+const ARENA_SIZE: u64 = 4096
+const PUSH_SIZE: u64 = 88
+
+fn vk_zero(at: u64, size: u64) needs { Libc } {
+    let _ = Libc.memset(at, 0, size)
+}
+
+/// A zeroed struct in the arena, `offset` bytes in, with its type set.
+fn vk_struct(vk: u64, offset: u64, kind: u32) -> u64 needs { Libc, std.Unsafe } {
+    let at = get_u64(vk + V_ARENA) + offset
+    vk_zero(at, 256)
+    set_u32(at, kind)
+    at
+}
+
+/// Creates something described by `info`, answering with its handle or zero.
+fn made(result: i32, out: u64) -> u64 needs { std.Unsafe } {
+    if result == 0 { get_u64(out) } else { 0 }
+}
+
+fn hex_digit(b: u8) -> u8 {
+    if b <= 57 { b - 48 } else { b - 87 }
+}
+
+fn shader_module(vk: u64, hex: str) -> u64 needs { Libc, Vk, std.Unsafe } {
+    let size = hex.len() / 2
+    let code = alloc(size)
+    for i in 0..size {
+        set_u8(code + i, (hex_digit(hex.byte(i * 2)) << 4) | hex_digit(hex.byte(i * 2 + 1)))
+    }
+    let info = vk_struct(vk, 0, ST_SHADER)
+    set_u64(info + SHADER_BYTES, size)
+    set_u64(info + SHADER_CODE, code)
+    let out = get_u64(vk + V_ARENA) + 1024
+    let module = made(Vk.create_shader(get_u64(vk + V_DEVICE), info, 0, out), out)
+    Libc.free(code)
+    module
+}
+
+/// A pipeline drawing one quad with premultiplied blending.
+fn pipeline(vk: u64, vertex: u64, fragment: u64) -> u64 needs { Libc, Vk, std.Unsafe } {
+    let arena = get_u64(vk + V_ARENA)
+    vk_zero(arena, ARENA_SIZE)
+    let stages = arena + 512
+    // Kept as long as the pipeline might be looked at, which is forever.
+    let name = c_string("main")
+    for (i, stage, module) in [(0u64, STAGE_VERTEX, vertex), (1, STAGE_FRAGMENT, fragment)] {
+        let at = stages + i * STAGE_SIZE
+        set_u32(at, ST_STAGE)
+        set_u32(at + STAGE_STAGE, stage)
+        set_u64(at + STAGE_MODULE, module)
+        set_u64(at + STAGE_NAME, name)
+    }
+    let input = arena + 700
+    set_u32(input, ST_VERTEX_INPUT)
+    let assembly = arena + 800
+    set_u32(assembly, ST_ASSEMBLY)
+    set_u32(assembly + ASSEMBLY_TOPOLOGY, TOPOLOGY_STRIP)
+    let viewport = arena + 900
+    set_u32(viewport, ST_VIEWPORT)
+    set_u32(viewport + VIEWPORT_COUNT, 1)
+    set_u32(viewport + SCISSOR_COUNT, 1)
+    let raster = arena + 1000
+    set_u32(raster, ST_RASTER)
+    set_f32(raster + RASTER_LINE_WIDTH, 1.0)
+    let multisample = arena + 1100
+    set_u32(multisample, ST_MULTISAMPLE)
+    set_u32(multisample + MULTISAMPLE_SAMPLES, 1)
+    let attachment = arena + 1200
+    set_u32(attachment + BLEND_ENABLE, 1)
+    set_u32(attachment + BLEND_SRC_COLOR, BLEND_ONE)
+    set_u32(attachment + BLEND_DST_COLOR, BLEND_ONE_MINUS_SRC_ALPHA)
+    set_u32(attachment + BLEND_SRC_ALPHA, BLEND_ONE)
+    set_u32(attachment + BLEND_DST_ALPHA, BLEND_ONE_MINUS_SRC_ALPHA)
+    set_u32(attachment + BLEND_WRITE_MASK, 0xf)
+    let blend = arena + 1300
+    set_u32(blend, ST_BLEND)
+    set_u32(blend + BLEND_COUNT, 1)
+    set_u64(blend + BLEND_ATTACHMENTS, attachment)
+    let states = arena + 1500
+    set_u32(states, DYNAMIC_VIEWPORT)
+    set_u32(states + 4, DYNAMIC_SCISSOR)
+    let dynamic = arena + 1550
+    set_u32(dynamic, ST_DYNAMIC)
+    set_u32(dynamic + DYNAMIC_COUNT, 2)
+    set_u64(dynamic + DYNAMIC_STATES, states)
+    let info = arena + 1700
+    set_u32(info, ST_PIPELINE)
+    set_u32(info + PIPELINE_STAGE_COUNT, 2)
+    set_u64(info + PIPELINE_STAGES, stages)
+    set_u64(info + PIPELINE_VERTEX_INPUT, input)
+    set_u64(info + PIPELINE_ASSEMBLY, assembly)
+    set_u64(info + PIPELINE_VIEWPORT, viewport)
+    set_u64(info + PIPELINE_RASTER, raster)
+    set_u64(info + PIPELINE_MULTISAMPLE, multisample)
+    set_u64(info + PIPELINE_BLEND, blend)
+    set_u64(info + PIPELINE_DYNAMIC, dynamic)
+    set_u64(info + PIPELINE_LAYOUT, get_u64(vk + V_PIPE_LAYOUT))
+    set_u64(info + PIPELINE_PASS, get_u64(vk + V_PASS))
+    let out = arena + 2048
+    made(Vk.create_pipelines(get_u64(vk + V_DEVICE), 0, 1, info, 0, out), out)
+}
+
+/// Sets the renderer up on wlroots' device, or answers zero.
+fn renderer_init(renderer: u64) -> u64 needs { Libc, Vk, Wlr, std.Unsafe } {
+    if !Wlr.renderer_is_vk(renderer) { return 0 }
+    let vk = alloc(V_SIZE)
+    set_u64(vk + V_ARENA, alloc(ARENA_SIZE))
+    set_u64(vk + V_PUSH, alloc(PUSH_SIZE))
+    let device = Wlr.vk_device(renderer)
+    set_u64(vk + V_DEVICE, device)
+    set_u64(vk + V_PHYSICAL, Wlr.vk_physical_device(renderer))
+    let family = Wlr.vk_queue_family(renderer)
+    set_u32(vk + V_FAMILY, family)
+    let arena = get_u64(vk + V_ARENA)
+    let out = arena + 2048
+    Vk.get_device_queue(device, family, 0, out)
+    set_u64(vk + V_QUEUE, get_u64(out))
+
+    let info = vk_struct(vk, 0, ST_COMMAND_POOL)
+    // VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    set_u32(info + COMMAND_POOL_FLAGS, 2)
+    set_u32(info + COMMAND_POOL_FAMILY, family)
+    let commands = made(Vk.create_command_pool(device, info, 0, out), out)
+    if commands == 0 { return 0 }
+    info = vk_struct(vk, 0, ST_COMMAND_BUFFER)
+    set_u64(info + COMMAND_BUFFER_POOL, commands)
+    set_u32(info + COMMAND_BUFFER_COUNT, 1)
+    set_u64(vk + V_CB, made(Vk.allocate_command_buffers(device, info, out), out))
+    info = vk_struct(vk, 0, ST_FENCE)
+    set_u64(vk + V_FENCE, made(Vk.create_fence(device, info, 0, out), out))
+    info = vk_struct(vk, 0, ST_SAMPLER)
+    // VK_FILTER_LINEAR, and clamped to the edge.
+    set_u32(info + SAMPLER_MAG, 1)
+    set_u32(info + SAMPLER_MIN, 1)
+    set_u32(info + SAMPLER_U, 2)
+    set_u32(info + SAMPLER_V, 2)
+    set_u32(info + SAMPLER_W, 2)
+    set_u64(vk + V_SAMPLER, made(Vk.create_sampler(device, info, 0, out), out))
+
+    info = vk_struct(vk, 0, ST_SET_LAYOUT)
+    let binding = arena + 512
+    vk_zero(binding, BINDING_LAYOUT_SIZE)
+    set_u32(binding + BINDING_LAYOUT_TYPE, SAMPLED_IMAGE)
+    set_u32(binding + BINDING_LAYOUT_COUNT, 1)
+    set_u32(binding + BINDING_LAYOUT_STAGES, STAGE_FRAGMENT)
+    set_u32(info + SET_LAYOUT_COUNT, 1)
+    set_u64(info + SET_LAYOUT_BINDINGS, binding)
+    set_u64(vk + V_SET_LAYOUT, made(Vk.create_set_layout(device, info, 0, out), out))
+
+    info = vk_struct(vk, 0, ST_PIPELINE_LAYOUT)
+    vk_zero(binding, PUSH_RANGE_SIZE)
+    set_u32(binding + PUSH_RANGE_STAGES, STAGE_VERTEX | STAGE_FRAGMENT)
+    set_u32(binding + PUSH_RANGE_BYTES, PUSH_SIZE.to_u32())
+    set_u32(info + PIPELINE_LAYOUT_SET_COUNT, 1)
+    set_u64(info + PIPELINE_LAYOUT_SETS, vk + V_SET_LAYOUT)
+    set_u32(info + PIPELINE_LAYOUT_RANGE_COUNT, 1)
+    set_u64(info + PIPELINE_LAYOUT_RANGES, binding)
+    set_u64(vk + V_PIPE_LAYOUT, made(Vk.create_pipeline_layout(device, info, 0, out), out))
+
+    info = vk_struct(vk, 0, ST_POOL)
+    vk_zero(binding, POOL_SIZE_SIZE)
+    set_u32(binding, SAMPLED_IMAGE)
+    set_u32(binding + POOL_SIZE_COUNT, MAX_SETS)
+    set_u32(info + POOL_MAX_SETS, MAX_SETS)
+    set_u32(info + POOL_SIZE_NUMBER, 1)
+    set_u64(info + POOL_SIZES, binding)
+    set_u64(vk + V_DESC_POOL, made(Vk.create_descriptor_pool(device, info, 0, out), out))
+
+    info = vk_struct(vk, 0, ST_RENDER_PASS)
+    let attachment = arena + 512
+    vk_zero(attachment, 512)
+    set_u32(attachment + ATTACHMENT_FORMAT, FORMAT_BGRA)
+    set_u32(attachment + ATTACHMENT_SAMPLES, 1)
+    set_u32(attachment + ATTACHMENT_LOAD, LOAD_CLEAR)
+    set_u32(attachment + ATTACHMENT_STORE, STORE_STORE)
+    set_u32(attachment + ATTACHMENT_STENCIL_LOAD, LOAD_DONT_CARE)
+    set_u32(attachment + ATTACHMENT_STENCIL_STORE, STORE_DONT_CARE)
+    set_u32(attachment + ATTACHMENT_INITIAL, LAYOUT_UNDEFINED)
+    set_u32(attachment + ATTACHMENT_FINAL, LAYOUT_GENERAL)
+    let reference = arena + 640
+    set_u32(reference + REFERENCE_LAYOUT, LAYOUT_COLOR)
+    let subpass = arena + 768
+    set_u32(subpass + SUBPASS_COLOR_COUNT, 1)
+    set_u64(subpass + SUBPASS_COLORS, reference)
+    set_u32(info + RENDER_PASS_ATTACHMENT_COUNT, 1)
+    set_u64(info + RENDER_PASS_ATTACHMENTS, attachment)
+    set_u32(info + RENDER_PASS_SUBPASS_COUNT, 1)
+    set_u64(info + RENDER_PASS_SUBPASSES, subpass)
+    set_u64(vk + V_PASS, made(Vk.create_render_pass(device, info, 0, out), out))
+
+    for field in [V_CB, V_FENCE, V_SAMPLER, V_SET_LAYOUT, V_PIPE_LAYOUT, V_DESC_POOL, V_PASS] {
+        if get_u64(vk + field) == 0 { return 0 }
+    }
+    let vertex = shader_module(vk, SHADER_VERT)
+    let solid = shader_module(vk, SHADER_SOLID)
+    let textured = shader_module(vk, SHADER_TEXTURED)
+    if vertex == 0 || solid == 0 || textured == 0 { return 0 }
+    set_u64(vk + V_SOLID, pipeline(vk, vertex, solid))
+    set_u64(vk + V_TEXTURED, pipeline(vk, vertex, textured))
+    if get_u64(vk + V_SOLID) == 0 || get_u64(vk + V_TEXTURED) == 0 { return 0 }
+    vk
+}

@@ -1,0 +1,73 @@
+/// Locking the screen.
+namespace acheron
+
+fn on_new_lock(server: u64, lock: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    // One program holds the lock. One that lost it, by crashing, can be replaced.
+    if get_u64(server + S_LOCK) != 0 {
+        Wlr.lock_destroy(lock)
+        return
+    }
+    let record = new_record(server, KIND_LOCK, lock)
+    set_u64(server + S_LOCK, record)
+    set_u64(server + S_LOCKED, 1)
+    set_u64(server + S_GRAB_MODE, GRAB_NONE)
+    listen(record, lock + LOCK_EV_NEW_SURFACE, T_LOCK_SURFACE)
+    listen(record, lock + LOCK_EV_UNLOCK, T_UNLOCK)
+    listen(record, lock + LOCK_EV_DESTROY, T_LOCK_DESTROY)
+    // Nothing typed or clicked from now on may reach what was in use. The main loop gives the
+    // keyboard to the lock screen.
+    let seat = get_u64(server + S_SEAT)
+    Wlr.seat_pointer_end_grab(seat)
+    Wlr.seat_keyboard_end_grab(seat)
+    Wlr.seat_pointer_notify_clear_focus(seat)
+    Wlr.seat_keyboard_notify_clear_focus(seat)
+    // The backdrop hides everything from this moment, before the lock screen has drawn.
+    Wlr.node_set_enabled(tree_of(server, TREE_LOCK) + TREE_NODE, true)
+    Wlr.lock_send_locked(lock)
+    push_event(server, Event { kind: E_LOCK_CHANGED, record: 0 })
+}
+
+fn on_unlock(server: u64) needs { Libc, Wlr, std.Unsafe } {
+    set_u64(server + S_LOCKED, 0)
+    Wlr.node_set_enabled(tree_of(server, TREE_LOCK) + TREE_NODE, false)
+    push_event(server, Event { kind: E_LOCK_CHANGED, record: 0 })
+}
+
+/// If the program dies without unlocking, the screen stays locked and blank.
+fn on_lock_destroy(server: u64, record: u64) needs { Libc, Wl, std.Unsafe } {
+    set_u64(server + S_LOCK, 0)
+    retire(record)
+}
+
+/// Sizes a lock surface to the output it covers.
+fn fit_lock_surface(record: u64) needs { Wlr, std.Unsafe } {
+    let server = get_u64(record + R_SERVER)
+    let surface = get_u64(record + R_PTR)
+    let at = server + S_SCRATCH
+    Wlr.output_layout_get_box(get_u64(server + S_LAYOUT), get_u64(surface + LOCK_SURFACE_OUTPUT), at)
+    let screen = get_box(at)
+    Wlr.node_set_position(get_u64(record + R_TREE) + TREE_NODE, screen.x, screen.y)
+    let _ = Wlr.lock_surface_configure(surface, std.num.max(screen.w, 1).to_u32(), std.num.max(screen.h, 1).to_u32())
+}
+
+fn on_new_lock_surface(server: u64, surface: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let record = new_record(server, KIND_LOCK_SURFACE, surface)
+    let wl = get_u64(surface + LOCK_SURFACE)
+    let tree = Wlr.scene_surface_tree_create(tree_of(server, TREE_LOCK), wl)
+    set_u64(record + R_TREE, tree)
+    set_u64(tree + TREE_NODE + NODE_DATA, record)
+    listen(record, wl + SURFACE_EV_MAP, T_LOCK_MAP)
+    listen(record, surface + LOCK_SURFACE_EV_DESTROY, T_LOCK_SURFACE_DESTROY)
+    fit_lock_surface(record)
+    push_event(server, Event { kind: E_LOCK_SURFACE, record })
+}
+
+/// Stretches the black rectangle behind lock screens over every output.
+fn fit_backdrop(server: u64) needs { Wlr, std.Unsafe } {
+    let at = server + S_SCRATCH
+    Wlr.output_layout_get_box(get_u64(server + S_LAYOUT), 0, at)
+    let all = get_box(at)
+    let rect = get_u64(server + S_LOCK_BACKDROP)
+    Wlr.scene_rect_set_size(rect, all.w, all.h)
+    Wlr.node_set_position(rect + RECT_NODE, all.x, all.y)
+}

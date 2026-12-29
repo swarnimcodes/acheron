@@ -17,9 +17,9 @@ cc $(pkg-config --cflags vulkan) vulkan.c -o "$out/vulkan"
 # The shaders, as hex, so that the compositor is one file.
 for name in vert solid textured; do
 	case $name in
-	vert) glslc -O ../shaders/quad.vert -o "$out/$name.spv" ;;
-	solid) glslc -O ../shaders/shape.frag -o "$out/$name.spv" ;;
-	textured) glslc -O -DTEXTURE ../shaders/shape.frag -o "$out/$name.spv" ;;
+	vert) glslc -O ../render/shaders/quad.vert -o "$out/$name.spv" ;;
+	solid) glslc -O ../render/shaders/shape.frag -o "$out/$name.spv" ;;
+	textured) glslc -O -DTEXTURE ../render/shaders/shape.frag -o "$out/$name.spv" ;;
 	esac
 	printf 'pub const SHADER_%s: str = "%s"\n' "$(echo "$name" | tr a-z A-Z)" "$(od -An -v -tx1 "$out/$name.spv" | tr -d ' \n')" >> ../sys/vk_offsets.blood
 done

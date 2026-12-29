@@ -24,7 +24,7 @@ OpenGL ES) if Vulkan will not start. Its first lines of output say which it got.
 
 ### Drawing
 
-With Vulkan, acheron draws the screen itself (`core/frame.blood` decides what, `core/render.blood`
+With Vulkan, acheron draws the screen itself (`render/frame.blood` decides what, `render/paint.blood`
 how), which is what gives windows rounded corners and borders (`corner_radius`, 0 for square).
 `ACHERON_SCENE=wlroots` hands drawing back to wlroots, without the corners.
 
