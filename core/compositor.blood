@@ -173,7 +173,7 @@ fn Compositor.apply(mut c: Compositor) needs { Libc, Wlr, std.Unsafe } {
 }
 
 /// `bind` is which binding was pressed: its argument and command are read from the settings.
-fn Compositor.act(mut c: Compositor, action: u32, bind: u64) needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn Compositor.act(mut c: Compositor, action: u32, bind: u64) needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, Wl } {
     // A reload may have come between the key and here.
     if bind >= c.settings.binds.len() || c.settings.binds[bind].action != action { return }
     let arg = c.settings.binds[bind].arg
@@ -207,15 +207,19 @@ fn Compositor.act(mut c: Compositor, action: u32, bind: u64) needs { Li, Libc, W
         c.model.widen(50)
     } else if action == A_NEXT_SCREEN {
         c.model.next_screen()
+    } else if action == A_STATS {
+        c.set_stats(get_u64(c.server + S_STATS) == 0)
     } else if action == A_QUIT {
         set_u64(c.server + S_QUIT, 1)
     }
 }
 
 /// Reads the config file again and puts it into effect. `exec` lines are for startup only.
-fn Compositor.reload(mut c: Compositor) needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn Compositor.reload(mut c: Compositor) needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, Wl } {
     let settings = load_settings(c.config)
     write_settings(c.server, settings)
+    // Only a changed line, so that a reload does not undo the key.
+    if settings.stats != c.settings.stats { c.set_stats(settings.stats) }
     c.model.gap = settings.gap
     c.model.ratio = settings.ratio
     c.settings = settings
@@ -230,7 +234,7 @@ fn Compositor.reload(mut c: Compositor) needs { Li, Libc, Wlr, Xk, std.Unsafe, s
 }
 
 /// Frees a dead record, undoing what it stood for. Answers whether the layout changed.
-fn Compositor.bury(mut c: Compositor, record: u64) -> bool needs { Libc, Wlr, std.Unsafe } {
+fn Compositor.bury(mut c: Compositor, record: u64) -> bool needs { Libc, Wlr, std.Unsafe, Wl } {
     let kind = get_u64(record + R_KIND)
     let changed = false
     if kind == KIND_VIEW {
@@ -243,6 +247,9 @@ fn Compositor.bury(mut c: Compositor, record: u64) -> bool needs { Libc, Wlr, st
         changed = true
     } else if kind == KIND_OUTPUT {
         c.outputs.retain { r => r != record }
+        let stats = get_u64(record + R_DATA)
+        hide_overlay(stats)
+        Libc.free(stats)
         c.model.remove_screen(record)
         // The window was closed.
         if c.outputs.is_empty() && get_u64(c.server + S_NESTED) != 0 { set_u64(c.server + S_QUIT, 1) }
@@ -269,7 +276,7 @@ fn Compositor.bury(mut c: Compositor, record: u64) -> bool needs { Libc, Wlr, st
 }
 
 /// Answers whether the scene needs to be made to match again.
-fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, Wl } {
     if e.kind == E_DESTROYED { return c.bury(e.record) }
     if e.kind == E_LOCK_CHANGED {
         c.keyboard_on = 0
@@ -278,6 +285,10 @@ fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr,
     if e.kind == E_ACTION {
         c.act(e.a.to_u32(), e.b)
         return true
+    }
+    if e.kind == E_STATS {
+        c.show_stats()
+        return false
     }
     if e.kind == E_RELOAD {
         c.reload()

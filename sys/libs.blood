@@ -24,6 +24,21 @@ extern service Libc {
     @c_symbol("ac_on_host_gone")
     fn on_host_gone_address() -> std.ffi.CFn<fn(i32, u32, u64) -> i32>
 
+    @c_symbol("ac_on_stats")
+    fn on_stats_timer_address() -> std.ffi.CFn<fn(u64) -> i32>
+
+    @c_symbol("ac_buffer_destroy")
+    fn on_buffer_destroy_address() -> std.ffi.CFn<fn(u64)>
+
+    @c_symbol("ac_buffer_begin")
+    fn on_buffer_begin_address() -> std.ffi.CFn<fn(u64, u32, u64, u64, u64) -> bool>
+
+    @c_symbol("ac_buffer_end")
+    fn on_buffer_end_address() -> std.ffi.CFn<fn(u64)>
+
+    @c_symbol("ac_accepts_input")
+    fn on_accepts_input_address() -> std.ffi.CFn<fn(u64, u64, u64) -> bool>
+
     @c_symbol("ac_on_signal")
     fn on_signal_address() -> std.ffi.CFn<fn(u64, u64)>
 }
@@ -38,6 +53,8 @@ extern service Wl {
     fn event_loop_dispatch(loop_: u64, timeout: i32) -> i32 = "wl_event_loop_dispatch"
     fn event_loop_add_fd(loop_: u64, fd: i32, mask: u32, callback: u64, data: u64) -> u64 = "wl_event_loop_add_fd"
     fn client_display_get_fd(display: u64) -> i32 = "wl_display_get_fd"
+    fn event_loop_add_timer(loop_: u64, callback: u64, data: u64) -> u64 = "wl_event_loop_add_timer"
+    fn event_source_timer_update(source: u64, ms: i32) -> i32 = "wl_event_source_timer_update"
     fn list_insert(after: u64, element: u64) = "wl_list_insert"
     fn list_remove(element: u64) = "wl_list_remove"
 }

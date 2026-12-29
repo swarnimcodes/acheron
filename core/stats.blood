@@ -1,0 +1,272 @@
+/// The performance overlay: what each screen's frames cost, in its top-right corner. It is
+/// drawn here, pixel by pixel, so that the compositor needs no text library.
+///
+/// While it is off nothing is measured and no timer runs.
+namespace acheron
+
+// What is kept for each screen, at the output record's `R_DATA`: byte offsets.
+const ST_FRAMES: u64 = 0
+const ST_DRAW_SUM: u64 = 8
+const ST_DRAW_MAX: u64 = 16
+const ST_WAIT_SUM: u64 = 24
+const ST_WAITS: u64 = 32
+/// Since the overlay was turned on.
+const ST_LATE: u64 = 40
+const ST_COMMITTED: u64 = 48
+const ST_NODE: u64 = 56
+const ST_SINCE: u64 = 64
+const ST_CPU: u64 = 72
+/// Set when the next frame is only the overlay redrawing itself, which is not counted.
+const ST_OWN: u64 = 80
+const STATS_SIZE: u64 = 88
+
+const CLOCK_MONOTONIC: i32 = 1
+const CLOCK_PROCESS_CPUTIME: i32 = 2
+
+/// Five by seven dots. Each character is seven rows, one base-32 digit each, top first.
+const FONT_CHARS: str = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.%/-:"
+const FONT_ROWS: str = "0000000EHJLPHE4C4444EEH1248VU11E11U26AIV22VGU11HE68GUHHEV124888EHHEHHEEHHF12CEHHVHHHUHHUHHUEHGGGHEUHHHHHUVGGUGGVVGGUGGGEHGNHHFHHHVHHHE44444E72222ICHIKOKIHGGGGGGVHRLLHHHHHPLJHHEHHHHHEUHHUGGGEHHHLIDUHHUKIHFGGE11UV444444HHHHHHEHHHHHA4HHHLLLAHHA4AHHHHA4444V1248GV00000CCPP248JJ11248GG000V0000CC0CC0"
+
+const SCALE: u64 = 2
+const COLUMNS: u64 = 23
+const ROWS: u64 = 5
+const PAD: u64 = 8
+const WIDTH: u64 = COLUMNS * 6 * SCALE + PAD * 2
+const HEIGHT: u64 = ROWS * 9 * SCALE + PAD * 2
+
+// Premultiplied ARGB.
+const PAPER: u32 = 0xc0000000
+const INK: u32 = 0xffffffff
+
+// A `wlr_buffer`, then the pixels it shows.
+const B_PIXELS: u64 = BUFFER_SIZE
+const BUFFER_BLOCK: u64 = BUFFER_SIZE + 8
+
+/// `DRM_FORMAT_ARGB8888`.
+const FORMAT_ARGB: u32 = 0x34325241
+
+fn now_ns(server: u64, clock: i32) -> u64 needs { Libc, std.Unsafe } {
+    let at = server + S_SCRATCH
+    let _ = Libc.clock_gettime(clock, at)
+    timespec_ns(at)
+}
+
+fn timespec_ns(at: u64) -> u64 needs { std.Unsafe } {
+    get_u64(at) * 1000000000 + get_u64(at + 8)
+}
+
+/// `wlr_scene_output_commit`, timed.
+fn timed_commit(server: u64, record: u64, scene_output: u64) needs { Libc, Wlr, std.Unsafe } {
+    let stats = get_u64(record + R_DATA)
+    if !Wlr.scene_output_needs_frame(scene_output) { return }
+    if get_u64(stats + ST_OWN) != 0 {
+        set_u64(stats + ST_OWN, 0)
+        let _ = Wlr.scene_output_commit(scene_output, 0)
+        return
+    }
+    let before = now_ns(server, CLOCK_MONOTONIC)
+    if !Wlr.scene_output_commit(scene_output, 0) { return }
+    let after = now_ns(server, CLOCK_MONOTONIC)
+    let took = after - before
+    set_u64(stats + ST_DRAW_SUM, get_u64(stats + ST_DRAW_SUM) + took)
+    set_u64(stats + ST_DRAW_MAX, std.num.max(get_u64(stats + ST_DRAW_MAX), took))
+    set_u64(stats + ST_COMMITTED, after)
+}
+
+/// A frame reached the screen.
+fn on_present(record: u64, event: u64) needs { std.Unsafe } {
+    let stats = get_u64(record + R_DATA)
+    let committed = get_u64(stats + ST_COMMITTED)
+    if committed == 0 || get_u8(event + PRESENT_PRESENTED) == 0 { return }
+    set_u64(stats + ST_COMMITTED, 0)
+    set_u64(stats + ST_FRAMES, get_u64(stats + ST_FRAMES) + 1)
+    let shown = timespec_ns(event + PRESENT_WHEN)
+    if shown < committed { return }
+    let wait = shown - committed
+    set_u64(stats + ST_WAIT_SUM, get_u64(stats + ST_WAIT_SUM) + wait)
+    set_u64(stats + ST_WAITS, get_u64(stats + ST_WAITS) + 1)
+    // A frame handed over in time is on screen within one refresh.
+    let millihertz = get_i32(get_u64(record + R_PTR) + OUTPUT_REFRESH)
+    if millihertz > 0 && wait > 1500000000000 / millihertz.to_u32().to_u64() {
+        set_u64(stats + ST_LATE, get_u64(stats + ST_LATE) + 1)
+    }
+}
+
+@c_fn("ac_on_stats")
+fn on_stats_timer(server: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Libc } { push_event(server, Event { kind: E_STATS, record: 0 }) }
+    }
+    0
+}
+
+@c_fn("ac_buffer_destroy")
+fn on_buffer_destroy(buffer: u64) {
+    provide { std.Unsafe } {
+        provide { Libc, Wlr } {
+            Wlr.buffer_finish(buffer)
+            Libc.free(get_u64(buffer + B_PIXELS))
+            Libc.free(buffer)
+        }
+    }
+}
+
+@c_fn("ac_buffer_begin")
+fn on_buffer_begin(buffer: u64, _flags: u32, data: u64, format: u64, stride: u64) -> bool {
+    provide { std.Unsafe } {
+        set_u64(data, get_u64(buffer + B_PIXELS))
+        set_u32(format, FORMAT_ARGB)
+        set_u64(stride, WIDTH * 4)
+    }
+    true
+}
+
+@c_fn("ac_buffer_end")
+fn on_buffer_end(_buffer: u64) {}
+
+/// Clicks go through the overlay to what is under it.
+@c_fn("ac_accepts_input")
+fn on_accepts_input(_buffer: u64, _sx: u64, _sy: u64) -> bool { false }
+
+/// The `wlr_buffer_impl` for the overlay's buffers, made once.
+fn buffer_impl(server: u64) -> u64 needs { Libc, std.Unsafe } {
+    let impl = get_u64(server + S_BUFFER_IMPL)
+    if impl != 0 { return impl }
+    let made = alloc(BUFFER_IMPL_SIZE)
+    set_u64(made + BUFFER_IMPL_DESTROY, Libc.on_buffer_destroy_address().raw())
+    set_u64(made + BUFFER_IMPL_BEGIN, Libc.on_buffer_begin_address().raw())
+    set_u64(made + BUFFER_IMPL_END, Libc.on_buffer_end_address().raw())
+    set_u64(server + S_BUFFER_IMPL, made)
+    made
+}
+
+fn draw_text(pixels: u64, row: u64, text: str) needs { std.Unsafe } {
+    let top = PAD + row * 9 * SCALE
+    for i in 0..std.num.min(text.len(), COLUMNS) {
+        let glyph: u64 = 0
+        for k in 0..FONT_CHARS.len() {
+            if FONT_CHARS.byte(k) == text.byte(i) { glyph = k }
+        }
+        let left = PAD + i * 6 * SCALE
+        for y in 0..7u64 {
+            let digit = FONT_ROWS.byte(glyph * 7 + y).to_u32()
+            let bits = if digit <= 57 { digit - 48 } else { digit - 55 }
+            for x in 0..5u64 {
+                if bits & (16u32 >> x.to_u32()) == 0 { continue }
+                for dy in 0..SCALE {
+                    for dx in 0..SCALE {
+                        set_u32(pixels + ((top + y * SCALE + dy) * WIDTH + left + x * SCALE + dx) * 4, INK)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A new buffer with `lines` on it, which the caller drops once the scene holds it.
+fn draw_buffer(server: u64, lines: Vec<str>) -> u64 needs { Libc, Wlr, std.Unsafe } {
+    let buffer = alloc(BUFFER_BLOCK)
+    let pixels = alloc(WIDTH * HEIGHT * 4)
+    set_u64(buffer + B_PIXELS, pixels)
+    for i in 0..WIDTH * HEIGHT {
+        set_u32(pixels + i * 4, PAPER)
+    }
+    for row in 0..lines.len() {
+        draw_text(pixels, row, lines[row])
+    }
+    Wlr.buffer_init(buffer, buffer_impl(server), WIDTH.to_u32().to_i32(), HEIGHT.to_u32().to_i32())
+    buffer
+}
+
+/// `n` hundredths as `1.25`.
+fn hundredths(n: u64) -> str {
+    let rest = n % 100
+    "${n / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// What the process holds in memory, in megabytes.
+fn resident_mb() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/statm") ?? ""
+    let fields = text.split(" ")
+    if fields.len() < 2 { return 0 }
+    // Pages of four kilobytes.
+    (std.num.parse_u64(fields[1]) ?? 0) / 256
+}
+
+fn restart_interval(server: u64, stats: u64) needs { Libc, std.Unsafe } {
+    for field in [ST_FRAMES, ST_DRAW_SUM, ST_DRAW_MAX, ST_WAIT_SUM, ST_WAITS] {
+        set_u64(stats + field, 0)
+    }
+    set_u64(stats + ST_SINCE, now_ns(server, CLOCK_MONOTONIC))
+    set_u64(stats + ST_CPU, now_ns(server, CLOCK_PROCESS_CPUTIME))
+}
+
+/// Takes a screen's overlay down.
+fn hide_overlay(stats: u64) needs { Wlr, std.Unsafe } {
+    let node = get_u64(stats + ST_NODE)
+    if node != 0 { Wlr.node_destroy(node + SCENE_BUFFER_NODE) }
+    set_u64(stats + ST_NODE, 0)
+    set_u64(stats + ST_OWN, 0)
+}
+
+fn Compositor.set_stats(mut c: Compositor, on: bool) needs { Libc, Wl, Wlr, std.Unsafe } {
+    if on == (get_u64(c.server + S_STATS) != 0) { return }
+    set_u64(c.server + S_STATS, if on { 1u64 } else { 0 })
+    for record in c.outputs {
+        let stats = get_u64(record + R_DATA)
+        hide_overlay(stats)
+        set_u64(stats + ST_LATE, 0)
+        set_u64(stats + ST_COMMITTED, 0)
+        restart_interval(c.server, stats)
+    }
+    if get_u64(c.server + S_STATS_TIMER) == 0 {
+        let events = Wl.display_get_event_loop(get_u64(c.server + S_DISPLAY))
+        set_u64(c.server + S_STATS_TIMER, Wl.event_loop_add_timer(events, Libc.on_stats_timer_address().raw(), c.server))
+    }
+    // Zero disarms it. The first figures come sooner, so that the key is seen to work.
+    let _ = Wl.event_source_timer_update(get_u64(c.server + S_STATS_TIMER), if on { 500 } else { 0 })
+}
+
+/// Draws the figures for the time since it last did.
+fn Compositor.show_stats(mut c: Compositor) needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Fs } {
+    if get_u64(c.server + S_STATS) == 0 { return }
+    let memory = resident_mb()
+    for record in c.outputs {
+        if get_u64(record + R_ALIVE) != 1 { continue }
+        let output = get_u64(record + R_PTR)
+        let scene_output = get_u64(record + R_EXTRA)
+        let box = c.output_box(output)
+        if box.w == 0 || scene_output == 0 { continue }
+        let stats = get_u64(record + R_DATA)
+        let elapsed = std.num.max(now_ns(c.server, CLOCK_MONOTONIC) - get_u64(stats + ST_SINCE), 1)
+        let used = now_ns(c.server, CLOCK_PROCESS_CPUTIME) - get_u64(stats + ST_CPU)
+        let frames = get_u64(stats + ST_FRAMES)
+        let drawn = std.num.max(frames, 1)
+        let waits = std.num.max(get_u64(stats + ST_WAITS), 1)
+        let millihertz = get_i32(output + OUTPUT_REFRESH).to_u32().to_u64()
+        let cpu = used * 1000 / elapsed
+        // Not every screen says how fast it refreshes.
+        let refresh = if millihertz == 0 { "" } else { "  OF ${(millihertz + 500) / 1000} HZ" }
+        let lines: Vec<str> = [
+            "FPS ${(frames * 1000000000 + elapsed / 2) / elapsed}$refresh",
+            "DRAW ${hundredths(get_u64(stats + ST_DRAW_SUM) / drawn / 10000)} MAX ${hundredths(get_u64(stats + ST_DRAW_MAX) / 10000)} MS",
+            "PRESENT ${hundredths(get_u64(stats + ST_WAIT_SUM) / waits / 10000)} MS",
+            "LATE ${get_u64(stats + ST_LATE)}",
+            "CPU ${cpu / 10}.${cpu % 10}%  MEM $memory MB",
+        ]
+        let node = get_u64(stats + ST_NODE)
+        if node == 0 {
+            node = Wlr.scene_buffer_create(tree_of(c.server, TREE_OVERLAY), 0)
+            set_u64(node + SCENE_BUFFER_ACCEPTS_INPUT, Libc.on_accepts_input_address().raw())
+            set_u64(stats + ST_NODE, node)
+        }
+        // With nothing else waiting to be drawn, the next frame is the overlay's alone.
+        set_u64(stats + ST_OWN, if Wlr.scene_output_needs_frame(scene_output) { 0u64 } else { 1 })
+        Wlr.node_set_position(node + SCENE_BUFFER_NODE, box.x + box.w - WIDTH.to_u32().to_i32() - 8, box.y + 8)
+        let buffer = draw_buffer(c.server, lines)
+        Wlr.scene_buffer_set_buffer(node, buffer)
+        Wlr.buffer_drop(buffer)
+        restart_interval(c.server, stats)
+    }
+    let _ = Wl.event_source_timer_update(get_u64(c.server + S_STATS_TIMER), 1000)
+}

@@ -75,7 +75,11 @@ pub const S_XKB_VARIANT: u64 = 744
 pub const S_XKB_OPTIONS: u64 = 752
 /// Set when running in a window on another compositor.
 pub const S_NESTED: u64 = 760
-pub const SERVER_SIZE: u64 = 768
+/// Set while the performance overlay is up, with the timer that redraws it.
+pub const S_STATS: u64 = 768
+pub const S_STATS_TIMER: u64 = 776
+pub const S_BUFFER_IMPL: u64 = 784
+pub const SERVER_SIZE: u64 = 792
 
 pub const GRAB_NONE: u64 = 0
 pub const GRAB_MOVE: u64 = 1
@@ -150,6 +154,7 @@ pub const E_LOCK_CHANGED: u64 = 15
 pub const E_KEYBOARD_NEW: u64 = 16
 pub const E_POINTER_NEW: u64 = 17
 pub const E_RELOAD: u64 = 18
+pub const E_STATS: u64 = 19
 
 const EVENT_SIZE: u64 = 32
 

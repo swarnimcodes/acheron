@@ -7,13 +7,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 cat > "$out/script" <<SCRIPT
 sleep 3
 shot $out/1-before.png
-run swaylock -c 336699 > $out/swaylock.log 2>&1 & echo \$! > $out/pid
+run swaylock -e -c 336699 > $out/swaylock.log 2>&1 & echo \$! > $out/pid
 sleep 2
 shot $out/2-locked.png
-# Typing, clicking and a binding. None may reach the terminal or open one.
+# Typing, clicking and a binding. None may reach the terminal or open one. The lock screen
+# must never try a password, since repeated failures lock the account: Escape empties what
+# was typed, and -e makes the Return in Super+Return do nothing on an empty one.
 key 35
 key 23
-key 28
+key 1
 click 300 300
 mods 64
 key 28

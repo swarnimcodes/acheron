@@ -43,6 +43,7 @@ fn run(commands: Vec<str>) -> u8 needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, std.
     compositor.model.gap = compositor.settings.gap
     compositor.model.ratio = compositor.settings.ratio
     raise_priority(server)
+    if compositor.settings.stats { compositor.set_stats(true) }
     for command in startup {
         spawn(command)
     }

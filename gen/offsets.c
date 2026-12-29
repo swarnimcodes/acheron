@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <sched.h>
 #include <wlr/backend.h>
+#include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
@@ -46,6 +47,17 @@ int main(void) {
 	O(OUTPUT_EV_FRAME, struct wlr_output, events.frame);
 	O(OUTPUT_EV_REQUEST_STATE, struct wlr_output, events.request_state);
 	O(OUTPUT_EV_DESTROY, struct wlr_output, events.destroy);
+	O(OUTPUT_EV_PRESENT, struct wlr_output, events.present);
+	O(OUTPUT_REFRESH, struct wlr_output, refresh);
+	O(PRESENT_PRESENTED, struct wlr_output_event_present, presented);
+	O(PRESENT_WHEN, struct wlr_output_event_present, when);
+	O(SCENE_BUFFER_NODE, struct wlr_scene_buffer, node);
+	O(SCENE_BUFFER_ACCEPTS_INPUT, struct wlr_scene_buffer, point_accepts_input);
+	S(BUFFER_SIZE, struct wlr_buffer);
+	S(BUFFER_IMPL_SIZE, struct wlr_buffer_impl);
+	O(BUFFER_IMPL_DESTROY, struct wlr_buffer_impl, destroy);
+	O(BUFFER_IMPL_BEGIN, struct wlr_buffer_impl, begin_data_ptr_access);
+	O(BUFFER_IMPL_END, struct wlr_buffer_impl, end_data_ptr_access);
 	O(OUTPUT_NAME, struct wlr_output, name);
 	O(OUTPUT_DATA, struct wlr_output, data);
 	O(REQUEST_STATE_STATE, struct wlr_output_event_request_state, state);

@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "acheron.main"
     ffi: Ffi {
-        symbols: ["wl_*", "wlr_*", "xkb_*", "libinput_*", "calloc", "free", "realloc", "setenv", "system", "clock_gettime", "sched_setscheduler", "getenv", "inotify_init1", "inotify_add_watch", "read", "ac_on_config", "ac_on_backend", "ac_on_host_gone", "ac_on_signal"]
+        symbols: ["wl_*", "wlr_*", "xkb_*", "libinput_*", "calloc", "free", "realloc", "setenv", "system", "clock_gettime", "sched_setscheduler", "getenv", "inotify_init1", "inotify_add_watch", "read", "ac_on_config", "ac_on_backend", "ac_on_host_gone", "ac_on_signal", "ac_on_stats", "ac_buffer_destroy", "ac_buffer_begin", "ac_buffer_end", "ac_accepts_input"]
         linux: Link { libs: ["wlroots-0.20", "wayland-server", "wayland-client", "xkbcommon", "input"] }
     }
 }

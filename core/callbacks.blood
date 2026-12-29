@@ -67,6 +67,7 @@ const T_X_MAP: u64 = 63
 const T_X_UNMAP: u64 = 64
 const T_NEW_CONSTRAINT: u64 = 65
 const T_CONSTRAINT_DESTROY: u64 = 66
+const T_PRESENT: u64 = 67
 
 @c_fn("ac_on_signal")
 fn on_signal(listener: u64, data: u64) {
@@ -86,6 +87,8 @@ fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe 
         Wlr.seat_pointer_notify_frame(get_u64(server + S_SEAT))
     } else if tag == T_FRAME {
         on_frame(server, record)
+    } else if tag == T_PRESENT {
+        if get_u64(server + S_STATS) != 0 { on_present(record, data) }
     } else if tag == T_KEY {
         on_key(server, record, data)
     } else if tag == T_MODIFIERS {
@@ -224,7 +227,11 @@ fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe 
 fn on_frame(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe } {
     let scene_output = get_u64(record + R_EXTRA)
     if scene_output == 0 { return }
-    let _ = Wlr.scene_output_commit(scene_output, 0)
+    if get_u64(server + S_STATS) != 0 {
+        timed_commit(server, record, scene_output)
+    } else {
+        let _ = Wlr.scene_output_commit(scene_output, 0)
+    }
     let now = server + S_SCRATCH
     // CLOCK_MONOTONIC
     let _ = Libc.clock_gettime(1, now)
@@ -242,7 +249,9 @@ fn on_new_output(server: u64, output: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
     Wlr.output_state_finish(state)
     Libc.free(state)
     let record = new_record(server, KIND_OUTPUT, output)
+    set_u64(record + R_DATA, alloc(STATS_SIZE))
     listen(record, output + OUTPUT_EV_FRAME, T_FRAME)
+    listen(record, output + OUTPUT_EV_PRESENT, T_PRESENT)
     listen(record, output + OUTPUT_EV_REQUEST_STATE, T_REQUEST_STATE)
     listen(record, output + OUTPUT_EV_DESTROY, T_OUTPUT_DESTROY)
     let placed = Wlr.output_layout_add_auto(get_u64(server + S_LAYOUT), output)

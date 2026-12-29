@@ -17,6 +17,7 @@ pub const A_QUIT: u32 = 13
 pub const A_NEXT_SCREEN: u32 = 14
 pub const A_TERMINAL: u32 = 15
 pub const A_RELOAD: u32 = 16
+pub const A_STATS: u32 = 17
 
 pub const MOD_SHIFT: u32 = 1
 pub const MOD_CTRL: u32 = 4
@@ -25,7 +26,7 @@ pub const MOD_LOGO: u32 = 64
 /// Stands for `mod` until it is known which key that is.
 pub const MOD_MAIN: u32 = 0x100
 
-pub const DEFAULT_CONFIG: str = "# The key that `mod` means: super or alt.\nmod super\n\ngap 8\nborder 2\nborder_focused #cba6f7\nborder_unfocused #45475a\n# Width of the master window, in percent.\nratio 55\n\n# terminal foot\n# launcher fuzzel\n# Run once, at startup.\n# exec swaybg -i ~/wallpaper.jpg\n\n# keyboard_layout us\n# keyboard_variant\n# keyboard_options caps:escape\nrepeat_rate 35\nrepeat_delay 300\ntap on\nnatural_scroll on\n\nbind mod+Return terminal\nbind mod+d launcher\nbind mod+q close\nbind mod+j focus_next\nbind mod+k focus_previous\nbind mod+shift+Return promote\nbind mod+shift+space float\nbind mod+f fullscreen\nbind mod+h narrow\nbind mod+l widen\nbind mod+period next_screen\nbind mod+shift+r reload\nbind mod+shift+e quit\n# bind mod+p spawn grim\n"
+pub const DEFAULT_CONFIG: str = "# The key that `mod` means: super or alt.\nmod super\n\ngap 8\nborder 2\nborder_focused #cba6f7\nborder_unfocused #45475a\n# Width of the master window, in percent.\nratio 55\n\n# terminal foot\n# launcher fuzzel\n# Run once, at startup.\n# exec swaybg -i ~/wallpaper.jpg\n\n# keyboard_layout us\n# keyboard_variant\n# keyboard_options caps:escape\nrepeat_rate 35\nrepeat_delay 300\ntap on\nnatural_scroll on\n# The performance overlay, also on mod+shift+f.\nstats off\n\nbind mod+Return terminal\nbind mod+d launcher\nbind mod+q close\nbind mod+j focus_next\nbind mod+k focus_previous\nbind mod+shift+Return promote\nbind mod+shift+space float\nbind mod+f fullscreen\nbind mod+h narrow\nbind mod+l widen\nbind mod+period next_screen\nbind mod+shift+r reload\nbind mod+shift+f stats\nbind mod+shift+e quit\n# bind mod+p spawn grim\n"
 
 pub struct Bind {
     mods: u32
@@ -53,6 +54,7 @@ pub struct Settings {
     repeat_delay: i32 = 300
     tap: bool = true
     natural_scroll: bool = true
+    stats: bool = false
     binds: Vec<Bind> = []
 }
 
@@ -99,6 +101,7 @@ fn action_of(name: str) -> Option<u32> {
         "next_screen" => .Some(A_NEXT_SCREEN),
         "reload" => .Some(A_RELOAD),
         "quit" => .Some(A_QUIT),
+        "stats" => .Some(A_STATS),
         _ => .None,
     }
 }
@@ -192,6 +195,10 @@ fn Settings.apply_line(mut s: Settings, line: str) -> bool {
         "natural_scroll" => {
             let .Some(on) = switch(value) else { return false }
             s.natural_scroll = on
+        }
+        "stats" => {
+            let .Some(on) = switch(value) else { return false }
+            s.stats = on
         }
         "unbind" => {
             let .Some((mods, key)) = parse_keys(value) else { return false }

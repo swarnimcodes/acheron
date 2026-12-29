@@ -53,7 +53,25 @@ These are the defaults. Mod is Super, or Alt with `ACHERON_MOD=alt`.
 | Mod+. | next monitor |
 | Mod+left drag / Mod+right drag | move / resize |
 | Mod+Shift+R | reload the config |
+| Mod+Shift+F | show or hide the performance overlay |
 | Mod+Shift+E | quit |
+
+## Performance overlay
+
+Mod+Shift+F, or `stats on` in the config, puts figures in each monitor's top-right corner,
+updated once a second:
+
+| Line | Meaning |
+| --- | --- |
+| `FPS 60  OF 144 HZ` | frames that reached the screen; the refresh rate, where known |
+| `DRAW 0.40 MAX 1.15 MS` | CPU time to build and submit a frame: average and worst |
+| `PRESENT 5.20 MS` | from handing a frame over until it was on screen |
+| `LATE 0` | frames that took more than one and a half refreshes, since the overlay came up |
+| `CPU 4.0%  MEM 84 MB` | acheron's own processor time and memory, not its clients' |
+
+Nothing is drawn while nothing changes, so an idle screen reads 0 FPS; its own redraws are
+not counted. It does not measure GPU time. While it is up, a fullscreen window cannot be
+sent straight to the screen, so turn it off to judge a game or a video.
 
 ## What works
 
@@ -88,5 +106,6 @@ d=$(mktemp -d); test/held.sh "$d"       # a shortcut held while focus moves
 d=$(mktemp -d); test/pointer.sh "$d"    # pointer lock, with SDL
 d=$(mktemp -d); test/x11.sh "$d"        # an X11 window
 d=$(mktemp -d); test/clipboard.sh "$d"  # copy and paste with X11
+d=$(mktemp -d); test/stats.sh "$d"      # the performance overlay
 d=$(mktemp -d); test/nested.sh "$d"     # acheron in a window, and keyboard layouts
 ```
