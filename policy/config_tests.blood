@@ -1,5 +1,10 @@
 namespace acheron
 
+/// The user's file with no session defaults beneath it.
+fn parse_settings(text: str) -> (Settings, Vec<u64>) {
+    parse_layered("", text)
+}
+
 fn bound(s: Settings, mods: u32, key: str) -> u32 {
     for b in s.binds {
         if b.mods == mods && b.key == key { return b.action }
@@ -24,4 +29,27 @@ test "a user's lines replace the defaults" {
 test "bad lines are reported and the rest still apply" {
     let (s, bad) = parse_settings("gap 9999\nnonsense\nbind mod+x fly\nbind mod+x view 12\ngap 20\n")
     assert bad.len() == 4 && s.gap == 20
+}
+
+test "monitors, homes, layouts and float rules are read" {
+    let (s, bad) = parse_settings("monitor eDP-1 1920x1200@60.002 0,0 1.25\nmonitor HDMI-A-1 off\nworkspace_output 5-9 HDMI-A-1\nworkspace_layout 8 monocle\nfloat pavu\nbind mod+a focus up\n")
+    assert bad.is_empty()
+    assert s.monitors[0].mode == Mode { width: 1920, height: 1200, refresh: 60002, placed: true, scale: 125 }
+    assert s.monitors[1].mode.off
+    assert s.homes[5] == "HDMI-A-1" && s.homes[1] == "" && s.floats[0] == "pavu"
+    assert s.workspace_layouts[0].0 == 8 && s.workspace_layouts[0].1 == .Monocle
+    let (_, wrong) = parse_settings("monitor x 12x\nworkspace_output 9-1 x\nlayout spiral\nbind mod+a focus north\n")
+    assert wrong.len() == 4
+}
+
+test "a key may be bound on its own" {
+    let (s, _) = parse_settings("")
+    assert bound(s, 0, "Print") == A_SPAWN && bound(s, 0, "XF86AudioMute") == A_SPAWN
+}
+
+test "a session's defaults sit beneath the user's file" {
+    let (s, bad) = parse_layered("launcher shell-launcher\nexec shell\nbind mod+n spawn shell-center", "launcher mine\nnonsense")
+    assert s.launcher == "mine"
+    assert s.exec == ["shell"]
+    assert bad == [2u64]
 }

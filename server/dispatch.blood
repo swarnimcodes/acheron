@@ -69,6 +69,9 @@ const T_NEW_CONSTRAINT: u64 = 65
 const T_CONSTRAINT_DESTROY: u64 = 66
 const T_PRESENT: u64 = 67
 const T_TARGET_GONE: u64 = 68
+const T_TITLE: u64 = 69
+const T_SET_GAMMA: u64 = 70
+const T_OUTPUT_POWER: u64 = 71
 
 @c_fn("ac_on_signal")
 fn on_signal(listener: u64, data: u64) {
@@ -158,6 +161,8 @@ fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe,
     } else if tag == T_DRAG_ICON_DESTROY {
         set_u64(server + S_DRAG_ICON, 0)
         retire(record)
+    } else if tag == T_TITLE {
+        push_event(server, Event { kind: E_TITLE, record })
     } else if tag == T_REQ_FULLSCREEN {
         push_event(server, Event { kind: E_FULLSCREEN, record, a: get_u8(get_u64(record + R_PTR) + TOPLEVEL_REQUESTED_FULLSCREEN).to_u64() })
     } else if tag == T_REQ_MAXIMIZE {
@@ -211,6 +216,10 @@ fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe,
         push_event(server, Event { kind: E_LOCK_CHANGED, record: 0 })
     } else if tag == T_OUTPUT_APPLY || tag == T_OUTPUT_TEST {
         on_output_configuration(server, data, tag == T_OUTPUT_TEST)
+    } else if tag == T_SET_GAMMA {
+        on_set_gamma(data)
+    } else if tag == T_OUTPUT_POWER {
+        on_output_power(server, data)
     } else if tag == T_NEW_INHIBITOR {
         on_new_inhibitor(server, data)
     } else if tag == T_INHIBITOR_DESTROY {

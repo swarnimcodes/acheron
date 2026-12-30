@@ -43,11 +43,21 @@ fn Compositor.arrange_layers(mut c: Compositor) needs { Wlr, std.Unsafe } {
                 Wlr.scene_layer_configure(get_u64(layer + R_EXTRA), at, at + 16)
             }
         }
-        c.model.set_screen(record, full, get_box(at + 16))
+        c.model.set_screen(record, get_str(get_u64(output + OUTPUT_NAME)), full, get_box(at + 16))
     }
     fit_backdrop(c.server)
     for record in c.lock_surfaces {
         if get_u64(record + R_ALIVE) == 1 { fit_lock_surface(record) }
     }
     c.publish_outputs()
+}
+
+/// Sets a monitor as the config says, and places it.
+fn Compositor.apply_monitor(c: Compositor, record: u64) needs { Libc, Wlr, std.Unsafe } {
+    let output = get_u64(record + R_PTR)
+    let name = get_str(get_u64(output + OUTPUT_NAME))
+    for m in c.settings.monitors {
+        if m.name != name { continue }
+        set_monitor(c.server, output, m.mode)
+    }
 }

@@ -92,7 +92,8 @@ fn drag_grabbed(server: u64) -> bool needs { Wlr, std.Unsafe } {
     true
 }
 
-fn pointer_moved(server: u64, time: u32) needs { Wlr, std.Unsafe } {
+/// `by_hand` is false when it is the windows that moved, under a pointer that did not.
+fn pointer_moved(server: u64, time: u32, by_hand: bool) needs { Libc, Wlr, std.Unsafe } {
     let cursor = get_u64(server + S_CURSOR)
     let (x, y) = (get_f64(cursor + CURSOR_X), get_f64(cursor + CURSOR_Y))
     let icon = get_u64(server + S_DRAG_ICON)
@@ -100,6 +101,11 @@ fn pointer_moved(server: u64, time: u32) needs { Wlr, std.Unsafe } {
     if drag_grabbed(server) { return }
     let seat = get_u64(server + S_SEAT)
     let hit = under(server, x, y)
+    // Focus follows only a pointer that moves onto another window.
+    if hit.record != 0 && hit.record != get_u64(server + S_HOVERED) && get_u64(hit.record + R_KIND) == KIND_VIEW {
+        set_u64(server + S_HOVERED, hit.record)
+        if by_hand && get_u64(server + S_FOLLOW) != 0 { push_event(server, Event { kind: E_FOCUS, record: hit.record }) }
+    }
     if hit.surface == 0 {
         show_default_cursor(server)
         Wlr.seat_pointer_notify_clear_focus(seat)
@@ -127,7 +133,7 @@ fn held_by_constraint(server: u64, dx: f64, dy: f64) -> bool needs { Wlr, std.Un
     under(server, get_f64(cursor + CURSOR_X) + dx, get_f64(cursor + CURSOR_Y) + dy).surface != focused
 }
 
-fn on_motion(server: u64, event: u64) needs { Wlr, std.Unsafe } {
+fn on_motion(server: u64, event: u64) needs { Libc, Wlr, std.Unsafe } {
     let device = get_u64(event + MOTION_POINTER)
     let (dx, dy) = (get_f64(event + MOTION_DX), get_f64(event + MOTION_DY))
     notify_activity(server)
@@ -135,7 +141,7 @@ fn on_motion(server: u64, event: u64) needs { Wlr, std.Unsafe } {
     Wlr.relative_motion(get_u64(server + S_RELATIVE), get_u64(server + S_SEAT), get_u32(event + MOTION_TIME).to_u64() * 1000, dx, dy, get_f64(event + MOTION_UNACCEL_DX), get_f64(event + MOTION_UNACCEL_DY))
     if held_by_constraint(server, dx, dy) { return }
     Wlr.cursor_move(get_u64(server + S_CURSOR), device, dx, dy)
-    pointer_moved(server, get_u32(event + MOTION_TIME))
+    pointer_moved(server, get_u32(event + MOTION_TIME), true)
 }
 
 /// Gives the pointer to whatever is now under it.
@@ -147,14 +153,14 @@ fn refresh_pointer(server: u64) needs { Libc, Wlr, std.Unsafe } {
     // Seconds and nanoseconds, as the milliseconds events carry.
     let ms = (get_u64(at) * 1000 + get_u64(at + 8) / 1_000_000) % 0x1_0000_0000
     set_u64(now, ms)
-    pointer_moved(server, get_u32(now))
+    pointer_moved(server, get_u32(now), false)
 }
 
-fn on_motion_absolute(server: u64, event: u64) needs { Wlr, std.Unsafe } {
+fn on_motion_absolute(server: u64, event: u64) needs { Libc, Wlr, std.Unsafe } {
     let device = get_u64(event + ABSOLUTE_POINTER)
     notify_activity(server)
     Wlr.cursor_warp_absolute(get_u64(server + S_CURSOR), device, get_f64(event + ABSOLUTE_X), get_f64(event + ABSOLUTE_Y))
-    pointer_moved(server, get_u32(event + ABSOLUTE_TIME))
+    pointer_moved(server, get_u32(event + ABSOLUTE_TIME), true)
 }
 
 fn on_button(server: u64, event: u64) needs { Libc, Wlr, std.Unsafe } {
@@ -167,7 +173,7 @@ fn on_button(server: u64, event: u64) needs { Libc, Wlr, std.Unsafe } {
         if get_u64(server + S_GRAB_MODE) != GRAB_NONE {
             set_u64(server + S_GRAB_MODE, GRAB_NONE)
             push_event(server, Event { kind: E_GRAB_END, record: get_u64(server + S_GRAB_RECORD) })
-            pointer_moved(server, time)
+            pointer_moved(server, time, true)
             return
         }
         let _ = Wlr.seat_pointer_notify_button(seat, time, button, state)

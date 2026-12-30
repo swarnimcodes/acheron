@@ -51,7 +51,11 @@ fn on_start_drag(server: u64, drag: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
 fn configure_libinput(server: u64, device: u64) needs { Li, Wlr, std.Unsafe } {
     if !Wlr.input_is_libinput(device) { return }
     let handle = Wlr.libinput_handle(device)
-    if Li.tap_fingers(handle) == 0 { return }
+    if Li.tap_fingers(handle) == 0 {
+        // A mouse.
+        let _ = Li.set_natural_scroll(handle, get_u64(server + S_MOUSE_NATURAL).to_u32().to_i32())
+        return
+    }
     let _ = Li.set_tap(handle, get_u64(server + S_TAP).to_u32())
     let _ = Li.set_natural_scroll(handle, get_u64(server + S_NATURAL).to_u32().to_i32())
 }

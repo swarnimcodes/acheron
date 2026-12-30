@@ -1,8 +1,9 @@
 # acheron
 
-A Wayland compositor written in [Blood](https://github.com/blood-lang), on wlroots 0.20. It is
-the base that the [phlegethon](https://github.com/swarnimcodes/phlegethon) desktop is meant to
-move onto; it is not yet a replacement for your session.
+A Wayland compositor written in [Blood](https://github.com/blood-lang), on wlroots 0.20. It
+places the windows itself; [phlegethon](https://github.com/swarnimcodes/phlegethon) is the
+desktop shell on top of it: bar, launcher, notifications and tray, started with
+`phlegethon --session`.
 
 ## Build and try
 
@@ -16,11 +17,10 @@ ACHERON_MOD=alt ./acheron --start foot      # in a window; closing it ends acher
 ```
 
 `--start <command>` runs a command once it is up, and may be given more than once. From a text
-console, `./acheron --start foot` takes over the screen; that path has not been tested yet.
+console, `./acheron --start foot` takes over the screen.
 
-acheron draws with Vulkan, and falls back to what wlroots would otherwise choose (normally
-OpenGL ES) if Vulkan will not start. Its first lines of output say which it got.
-`WLR_RENDERER=gles2` or `=vulkan` decides instead, with no fallback.
+acheron draws with OpenGL ES; `WLR_RENDERER=vulkan` uses Vulkan. Its first lines of output
+say which it got.
 
 ### Drawing
 
@@ -36,7 +36,6 @@ It uses OpenGL ES. `WLR_RENDERER=vulkan` uses Vulkan instead, which takes less m
 the AMD chip measured, about twice the GPU time. `ACHERON_SCENE=wlroots` hands drawing back to
 wlroots, without the corners, and `ACHERON_DAMAGE=off` repaints everything every frame.
 
-- Screen gamma (night light tools) is not applied.
 - Rotated screens are drawn by wlroots instead, and with Vulkan so is YUV video.
 - A change behind a rounded corner of a floating window can leave the corner stale.
 
@@ -62,10 +61,11 @@ not exist at startup, use Mod+Shift+R. A line that makes no sense is reported an
 
 ```
 gap 12
+workspace_output 5-9 HDMI-A-1
 border_focused #7aa2f7
 keyboard_layout us,de
 keyboard_options grp:alt_shift_toggle
-natural_scroll off
+touchpad_natural_scroll off
 exec swaybg -i ~/wallpaper.jpg
 bind mod+b spawn firefox
 unbind mod+q
@@ -77,20 +77,44 @@ These are the defaults. Mod is Super, or Alt with `ACHERON_MOD=alt`.
 
 | Keys | Action |
 | --- | --- |
-| Mod+Return | terminal (`terminal`, else `$TERMINAL`, else `foot`) |
-| Mod+D | launcher (`launcher`, else `$ACHERON_LAUNCHER`, else `fuzzel`) |
+| Mod+Return / Mod+D | terminal / launcher |
 | Mod+Q | close |
-| Mod+J / Mod+K | focus next / previous |
-| Mod+Shift+Return | swap with the master |
-| Mod+H / Mod+L | narrow / widen the master |
-| Mod+F | fullscreen |
-| Mod+Shift+Space | float or tile |
+| Mod+H J K L | focus left, down, up, right (add Shift to move) |
+| Mod+Shift+Tab | focus the previous window in order |
+| Mod+Shift+Return | swap with the first window |
+| Mod+F / Mod+V | fullscreen / float |
+| Mod+Space | next layout |
+| Mod+T B M S | tall, bsp, monocle, scrolling |
+| Mod+, / Mod+. | shrink / grow the split |
+| Mod+- / Mod+= | narrower / wider gaps; Mod+Shift+= resets |
 | Mod+1…9 / Mod+Shift+1…9 | show / send to a workspace |
-| Mod+. | next monitor |
+| Mod+Tab | previous workspace |
+| Mod+O | next monitor |
 | Mod+left drag / Mod+right drag | move / resize |
+| Print / Shift+Print, Mod+Shift+S | screenshot of the screen / of a region |
 | Mod+Shift+R | reload the config |
 | Mod+Shift+F | show or hide the performance overlay |
 | Mod+Shift+E | quit |
+
+Volume and brightness keys run `wpctl` and `brightnessctl`.
+
+`ACHERON_DEFAULTS` names a file read before yours, which is how a shell that starts
+acheron adds its own bindings without touching your config.
+
+## Command socket
+
+`acheron msg <words>` talks to the running compositor over
+`$XDG_RUNTIME_DIR/acheron-<display>.sock` (`ACHERON_SOCKET` names it), for bars and scripts.
+
+| Words | Effect |
+| --- | --- |
+| `state` | screens, workspaces and windows, tab-separated (see `ipc/protocol.blood`) |
+| `subscribe` | the state, again on every change, and `reloaded` when the config is read again |
+| `do <action>` | any action a key can be bound to, such as `do view 3` |
+| `set <config line>` | applies a setting until the next reload |
+| `view <screen> <n>` | shows workspace `n` on that screen, as a bar's click does |
+| `focus <n>` / `close <n>` | a window by its number in the state |
+| `activate <app>` | shows the most recently used window of an application |
 
 ## Performance overlay
 
@@ -112,21 +136,25 @@ sent straight to the screen, so turn it off to judge a game or a video.
 
 ## What works
 
-- Tiling (master and stack), floating, fullscreen, nine workspaces across monitors.
+- `bsp`, `tall`, `monocle` and `scrolling` layouts per workspace; floating and fullscreen.
+- Nine workspaces across monitors, assignable to them by name; monitor mode, position and scale.
+- Focus follows the pointer; rules float windows by application id.
 - X11 programs through XWayland, started when the first one connects.
 - xdg windows and popups, server-side borders, drag and drop, clipboard and primary selection.
 - Layer shell (bars, launchers, wallpaper, notifications) with reserved space.
-- Screen locking (`ext-session-lock`), idle notification and inhibiting.
-- Output settings (`wlr-randr`), fractional scale, gamma control, screenshots and screen capture.
+- Screen locking (`ext-session-lock`), idle notification and inhibiting, and turning screens
+  off (`swayidle` with `wlopm`).
+- Night light tools such as `wlsunset`, through the screen's gamma table.
+- Output settings (`wlr-randr`), fractional scale, screenshots and screen capture.
 - Virtual keyboard and pointer, relative pointer, pointer lock, cursor shapes, apps asking for focus.
-- Touchpads tap to click and scroll naturally.
+- Separate touchpad and mouse scroll directions; tap to click.
 
 ## Not yet
 
 - X11 windows that take no focus by the usual rules, such as some old launchers.
 - Touchscreens, drawing tablets, input methods.
 - Recovery from a GPU reset, explicit sync, tearing and variable refresh.
-- Per-monitor settings in the config file: use `wlr-randr`.
+- Standard workspace and window-list protocols, for other bars; the command socket serves ours.
 - An interface for an outside window manager: policy is `policy/`, compiled in.
 - Much testing on real hardware: one laptop with an AMD GPU so far.
 
@@ -135,6 +163,8 @@ sent straight to the screen, so turn it off to judge a game or a video.
 ```sh
 blood test                      # the window model and the config file
 d=$(mktemp -d); test/session.sh "$d"    # typing, clicking, bindings, dragging
+d=$(mktemp -d); test/socket.sh "$d"     # the command socket
+d=$(mktemp -d); test/layouts.sh "$d"    # layouts, direction keys, gaps, float and monitor rules
 d=$(mktemp -d); test/lock.sh "$d"       # locking with swaylock
 d=$(mktemp -d); test/stress.sh "$d"     # CPU, memory, many windows
 d=$(mktemp -d); test/hotplug.sh "$d"    # two monitors, turned off and on
@@ -145,6 +175,7 @@ d=$(mktemp -d); test/x11.sh "$d"        # an X11 window
 d=$(mktemp -d); test/clipboard.sh "$d"  # copy and paste with X11
 d=$(mktemp -d); test/stats.sh "$d"      # the performance overlay
 d=$(mktemp -d); test/nested.sh "$d"     # acheron in a window, and keyboard layouts
+d=$(mktemp -d); test/power.sh "$d"      # a screen turned off and on
 ```
 
 ## License

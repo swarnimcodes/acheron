@@ -11,13 +11,21 @@ pub const A_VIEW: u32 = 7
 pub const A_SEND: u32 = 8
 pub const A_FLOAT: u32 = 9
 pub const A_FULLSCREEN: u32 = 10
-pub const A_NARROW: u32 = 11
-pub const A_WIDEN: u32 = 12
+pub const A_SHRINK: u32 = 11
+pub const A_GROW: u32 = 12
 pub const A_QUIT: u32 = 13
 pub const A_NEXT_SCREEN: u32 = 14
 pub const A_TERMINAL: u32 = 15
 pub const A_RELOAD: u32 = 16
 pub const A_STATS: u32 = 17
+pub const A_FOCUS_TOWARD: u32 = 18
+pub const A_MOVE_TOWARD: u32 = 19
+pub const A_LAYOUT: u32 = 20
+pub const A_NEXT_LAYOUT: u32 = 21
+pub const A_PREVIOUS_VIEW: u32 = 22
+pub const A_GAP_GROW: u32 = 23
+pub const A_GAP_SHRINK: u32 = 24
+pub const A_GAP_RESET: u32 = 25
 
 pub const MOD_SHIFT: u32 = 1
 pub const MOD_CTRL: u32 = 4
@@ -26,7 +34,111 @@ pub const MOD_LOGO: u32 = 64
 /// Stands for `mod` until it is known which key that is.
 pub const MOD_MAIN: u32 = 0x100
 
-pub const DEFAULT_CONFIG: str = "# The key that `mod` means: super or alt.\nmod super\n\ngap 8\nborder 2\n# How round windows corners are, in pixels.\ncorner_radius 10\nborder_focused #cba6f7\nborder_unfocused #45475a\n# Width of the master window, in percent.\nratio 55\n\n# terminal foot\n# launcher fuzzel\n# Run once, at startup.\n# exec swaybg -i ~/wallpaper.jpg\n\n# keyboard_layout us\n# keyboard_variant\n# keyboard_options caps:escape\nrepeat_rate 35\nrepeat_delay 300\ntap on\nnatural_scroll on\n# The performance overlay, also on mod+shift+f.\nstats off\n\nbind mod+Return terminal\nbind mod+d launcher\nbind mod+q close\nbind mod+j focus_next\nbind mod+k focus_previous\nbind mod+shift+Return promote\nbind mod+shift+space float\nbind mod+f fullscreen\nbind mod+h narrow\nbind mod+l widen\nbind mod+period next_screen\nbind mod+shift+r reload\nbind mod+shift+f stats\nbind mod+shift+e quit\n# bind mod+p spawn grim\n"
+pub const DEFAULT_CONFIG: str = r#"# The key that `mod` means: super or alt.
+mod super
+
+# Space around and between windows.
+gap 6
+border 2
+# How round window corners are, in pixels.
+corner_radius 10
+border_focused #cba6f7
+border_unfocused #45475a
+# The first window's share of the split, in percent.
+ratio 55
+# bsp, tall, monocle or scrolling.
+layout bsp
+# workspace_layout 8 monocle
+focus_follows_pointer on
+# Windows whose app id contains this float. Password prompts (polkit) always do.
+# float pavucontrol
+
+# Monitors are named as `wlr-randr` lists them: size, position and scale, or `off`.
+# monitor eDP-1 1920x1200@60 0,0 1
+# While a monitor is unplugged, its workspaces are available on the others.
+# workspace_output 1-4 eDP-1
+# workspace_output 5-9 HDMI-A-1
+
+# terminal foot
+# launcher fuzzel
+# Run once, at startup.
+# exec swaybg -i ~/wallpaper.jpg
+
+# keyboard_layout us
+# keyboard_variant
+# keyboard_options caps:escape
+repeat_rate 35
+repeat_delay 300
+touchpad_tap on
+touchpad_natural_scroll on
+mouse_natural_scroll off
+# The performance overlay, also on mod+shift+f.
+stats off
+
+bind mod+Return terminal
+bind mod+d launcher
+bind mod+q close
+bind mod+h focus left
+bind mod+j focus down
+bind mod+k focus up
+bind mod+l focus right
+bind mod+shift+h move left
+bind mod+shift+j move down
+bind mod+shift+k move up
+bind mod+shift+l move right
+bind mod+shift+Tab focus_previous
+bind mod+shift+Return promote
+bind mod+f fullscreen
+bind mod+v float
+bind mod+space next_layout
+bind mod+t layout tall
+bind mod+b layout bsp
+bind mod+m layout monocle
+bind mod+s layout scrolling
+bind mod+comma shrink
+bind mod+period grow
+bind mod+equal gap_grow
+bind mod+minus gap_shrink
+bind mod+shift+equal gap_reset
+bind mod+Tab previous_workspace
+bind mod+o next_screen
+bind mod+shift+r reload
+bind mod+shift+f stats
+bind mod+shift+e quit
+
+# Screenshots are saved and copied. Shift picks a region.
+bind Print spawn mkdir -p ~/Pictures/Screenshots && f=~/Pictures/Screenshots/$(date +%F_%H-%M-%S).png && grim "$f" && wl-copy < "$f"
+bind shift+Print spawn mkdir -p ~/Pictures/Screenshots && f=~/Pictures/Screenshots/$(date +%F_%H-%M-%S).png && g=$(slurp) && grim -g "$g" "$f" && wl-copy < "$f"
+bind mod+shift+s spawn mkdir -p ~/Pictures/Screenshots && f=~/Pictures/Screenshots/$(date +%F_%H-%M-%S).png && g=$(slurp) && grim -g "$g" "$f" && wl-copy < "$f"
+
+bind XF86AudioRaiseVolume spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+
+bind XF86AudioLowerVolume spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+bind XF86AudioMute spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+bind XF86AudioMicMute spawn wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+bind XF86MonBrightnessUp spawn brightnessctl set 5%+
+bind XF86MonBrightnessDown spawn brightnessctl set 5%-
+"#
+
+/// What the config says about one monitor.
+@derive(Copy, Eq, Show)
+pub struct Mode {
+    /// Zero keeps the monitor's preferred size.
+    width: i32 = 0
+    height: i32 = 0
+    /// In millihertz; zero takes the fastest.
+    refresh: i32 = 0
+    placed: bool = false
+    x: i32 = 0
+    y: i32 = 0
+    /// In percent; zero leaves it alone.
+    scale: i32 = 0
+    off: bool = false
+}
+
+pub struct Monitor {
+    name: str
+    mode: Mode
+}
 
 pub struct Bind {
     mods: u32
@@ -39,12 +151,19 @@ pub struct Bind {
 
 pub struct Settings {
     modifier: u32 = 64
-    gap: i32 = 8
+    gap: i32 = 6
     border: i32 = 2
     radius: i32 = 10
     focused: u32 = 0xcba6f7
     unfocused: u32 = 0x45475a
-    ratio: i32 = 550
+    ratio: i32 = 55
+    layout: Layout = .Bsp
+    workspace_layouts: Vec<(u32, Layout)> = []
+    follow_pointer: bool = true
+    floats: Vec<str> = []
+    /// The monitor each workspace belongs to, indexed by workspace; empty for any.
+    homes: Vec<str> = []
+    monitors: Vec<Monitor> = []
     terminal: str = ""
     launcher: str = ""
     exec: Vec<str> = []
@@ -55,6 +174,7 @@ pub struct Settings {
     repeat_delay: i32 = 300
     tap: bool = true
     natural_scroll: bool = true
+    mouse_natural_scroll: bool = false
     stats: bool = false
     binds: Vec<Bind> = []
 }
@@ -97,14 +217,111 @@ fn action_of(name: str) -> Option<u32> {
         "send" => .Some(A_SEND),
         "float" => .Some(A_FLOAT),
         "fullscreen" => .Some(A_FULLSCREEN),
-        "narrow" => .Some(A_NARROW),
-        "widen" => .Some(A_WIDEN),
+        "shrink" => .Some(A_SHRINK),
+        "grow" => .Some(A_GROW),
+        "focus" => .Some(A_FOCUS_TOWARD),
+        "move" => .Some(A_MOVE_TOWARD),
+        "layout" => .Some(A_LAYOUT),
+        "next_layout" => .Some(A_NEXT_LAYOUT),
+        "previous_workspace" => .Some(A_PREVIOUS_VIEW),
+        "gap_grow" => .Some(A_GAP_GROW),
+        "gap_shrink" => .Some(A_GAP_SHRINK),
+        "gap_reset" => .Some(A_GAP_RESET),
         "next_screen" => .Some(A_NEXT_SCREEN),
         "reload" => .Some(A_RELOAD),
         "quit" => .Some(A_QUIT),
         "stats" => .Some(A_STATS),
         _ => .None,
     }
+}
+
+/// `1.25` as 125: a number with at most `places` digits after the point, scaled by them.
+fn decimal(s: str, places: u64) -> Option<i32> {
+    let parts = s.split(".")
+    if parts.len() < 1 || parts.len() > 2 { return .None }
+    let .Some(whole) = number(parts[0], 0, 100000) else { return .None }
+    let out = whole
+    for _ in 0..places {
+        out = out * 10
+    }
+    if parts.len() == 2 {
+        let tail = parts[1].clone()
+        if tail.is_empty() || tail.len() > places { return .None }
+        let .Some(part) = number(tail, 0, 100000) else { return .None }
+        let worth = part
+        for _ in tail.len()..places {
+            worth = worth * 10
+        }
+        out += worth
+    }
+    .Some(out)
+}
+
+/// `NAME [WxH[@HZ] | preferred | off] [X,Y] [SCALE]`.
+fn parse_monitor(value: str) -> Option<Monitor> {
+    let parts = value.split(" ")
+    parts.retain { p => !p.is_empty() }
+    if parts.len() < 2 { return .None }
+    let mode = Mode {}
+    for i in 1..parts.len() {
+        let word = parts[i].clone()
+        if word == "off" {
+            mode.off = true
+        } else if word == "preferred" || word == "auto" {
+        } else if word.contains("x") {
+            let at = word.split("@")
+            let size = at[0].split("x")
+            if at.len() > 2 || size.len() != 2 { return .None }
+            let .Some(w) = number(size[0], 1, 32000) else { return .None }
+            let .Some(h) = number(size[1], 1, 32000) else { return .None }
+            mode.width = w
+            mode.height = h
+            if at.len() == 2 {
+                let .Some(hz) = decimal(at[1], 3) else { return .None }
+                mode.refresh = hz
+            }
+        } else if word.contains(",") {
+            let pair = word.split(",")
+            if pair.len() != 2 { return .None }
+            let .Some(x) = signed(pair[0]) else { return .None }
+            let .Some(y) = signed(pair[1]) else { return .None }
+            mode.placed = true
+            mode.x = x
+            mode.y = y
+        } else {
+            let .Some(scale) = decimal(word, 2) else { return .None }
+            if scale < 50 || scale > 400 { return .None }
+            mode.scale = scale
+        }
+    }
+    .Some(Monitor { name: parts[0].clone(), mode })
+}
+
+fn signed(s: str) -> Option<i32> {
+    if !s.starts_with("-") { return number(s, 0, 100000) }
+    let rest: str = s[1..]
+    number(rest, 0, 100000).map { move n => -n }
+}
+
+/// `1-4 eDP-1`, or `5 HDMI-A-1`.
+fn Settings.assign(mut s: Settings, value: str) -> bool {
+    let (range, name) = first_word(value)
+    if name.is_empty() { return false }
+    let ends = range.split("-")
+    if ends.len() < 1 || ends.len() > 2 { return false }
+    let .Some(from) = number(ends[0], 1, 9) else { return false }
+    let .Some(to) = number(ends[ends.len() - 1], 1, 9) else { return false }
+    if to < from { return false }
+    if s.homes.len() < 10 {
+        s.homes.reserve(10 - s.homes.len())
+        for _ in s.homes.len()..10 {
+            s.homes.push("")
+        }
+    }
+    for ws in from..=to {
+        s.homes[ws.to_u32().to_u64()] = name.clone()
+    }
+    true
 }
 
 /// The word before the first space, and what follows it.
@@ -173,8 +390,32 @@ fn Settings.apply_line(mut s: Settings, line: str) -> bool {
             s.unfocused = c
         }
         "ratio" => {
-            let .Some(n) = number(value, 15, 85) else { return false }
-            s.ratio = n * 10
+            let .Some(n) = number(value, 10, 90) else { return false }
+            s.ratio = n
+        }
+        "layout" => {
+            let .Some(l) = layout_named(value) else { return false }
+            s.layout = l
+        }
+        "workspace_layout" => {
+            let (ws, name) = first_word(value)
+            let .Some(n) = number(ws, 1, 9) else { return false }
+            let .Some(l) = layout_named(name) else { return false }
+            s.workspace_layouts.push((n.to_u32(), l))
+        }
+        "focus_follows_pointer" => {
+            let .Some(on) = switch(value) else { return false }
+            s.follow_pointer = on
+        }
+        "float" => {
+            if value.is_empty() { return false }
+            s.floats.push(value.clone())
+        }
+        "workspace_output" => return s.assign(value),
+        "monitor" => {
+            let .Some(m) = parse_monitor(value) else { return false }
+            s.monitors.retain { old => old.name != m.name }
+            s.monitors.push(m)
         }
         "terminal" => s.terminal = value.clone(),
         "launcher" => s.launcher = value.clone(),
@@ -193,11 +434,15 @@ fn Settings.apply_line(mut s: Settings, line: str) -> bool {
             let .Some(n) = number(value, 50, 5000) else { return false }
             s.repeat_delay = n
         }
-        "tap" => {
+        "touchpad_tap" => {
             let .Some(on) = switch(value) else { return false }
             s.tap = on
         }
-        "natural_scroll" => {
+        "mouse_natural_scroll" => {
+            let .Some(on) = switch(value) else { return false }
+            s.mouse_natural_scroll = on
+        }
+        "touchpad_natural_scroll" => {
             let .Some(on) = switch(value) else { return false }
             s.natural_scroll = on
         }
@@ -212,23 +457,35 @@ fn Settings.apply_line(mut s: Settings, line: str) -> bool {
         "bind" => {
             let (keys, what) = first_word(value)
             let .Some((mods, key)) = parse_keys(keys) else { return false }
-            let (verb, rest) = first_word(what)
-            let .Some(action) = action_of(verb) else { return false }
-            let arg: u32 = 0
-            if action == A_VIEW || action == A_SEND {
-                let .Some(n) = number(rest, 1, 9) else { return false }
-                arg = n.to_u32()
-            } else if action == A_SPAWN {
-                if rest.is_empty() { return false }
-            } else if !rest.is_empty() {
-                return false
-            }
+            let .Some((action, arg, command)) = parse_action(what) else { return false }
             s.unbind(mods, key)
-            s.binds.push(Bind { mods, key, action, arg, command: rest })
+            s.binds.push(Bind { mods, key, action, arg, command })
         }
         _ => return false,
     }
     true
+}
+
+/// An action as a binding or the socket words it: its number, its argument, and for `spawn`
+/// the command.
+fn parse_action(what: str) -> Option<(u32, u32, str)> {
+    let (verb, rest) = first_word(what)
+    let .Some(action) = action_of(verb) else { return .None }
+    let arg: u32 = 0
+    if action == A_VIEW || action == A_SEND {
+        let .Some(n) = number(rest, 1, 9) else { return .None }
+        arg = n.to_u32()
+    } else if action == A_FOCUS_TOWARD || action == A_MOVE_TOWARD {
+        arg = match rest { "left" => 0, "right" => 1, "up" => 2, "down" => 3, _ => return .None }
+    } else if action == A_LAYOUT {
+        let .Some(l) = layout_named(rest) else { return .None }
+        arg = layout_number(l)
+    } else if action == A_SPAWN {
+        if rest.is_empty() { return .None }
+    } else if !rest.is_empty() {
+        return .None
+    }
+    .Some((action, arg, rest))
 }
 
 /// Applies each line, answering with the numbers of those that made no sense.
@@ -244,8 +501,9 @@ fn Settings.read(mut s: Settings, text: str) -> Vec<u64> {
     bad
 }
 
-/// The built-in settings, with the user's file on top.
-pub fn parse_settings(text: str) -> (Settings, Vec<u64>) {
+/// The built-in settings, then a session's own defaults, then the user's file. The line
+/// numbers answered are the user's.
+pub fn parse_layered(session: str, text: str) -> (Settings, Vec<u64>) {
     let settings = Settings {}
     let _ = settings.read(DEFAULT_CONFIG)
     // Workspaces 1 to 9, too repetitive to list.
@@ -256,6 +514,7 @@ pub fn parse_settings(text: str) -> (Settings, Vec<u64>) {
         settings.binds.push(Bind { mods: MOD_MAIN | MOD_SHIFT, key: digit.clone(), action: A_SEND, arg: workspace })
         workspace += 1
     }
+    let _ = settings.read(session)
     let bad = settings.read(text)
     (settings, bad)
 }

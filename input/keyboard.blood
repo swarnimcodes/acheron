@@ -66,7 +66,9 @@ fn on_key(server: u64, record: u64, event: u64) needs { Libc, Wlr, Xk, std.Unsaf
         // Bindings name the unshifted key: Shift with 1, not "!".
         let held = Wlr.keyboard_get_modifiers(keyboard) & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_LOGO)
         // A locked screen takes no commands.
-        if held != 0 && get_u64(server + S_LOCKED) == 0 {
+        // Keys on their own, such as the volume keys, may be bound too. A locked screen takes
+        // no commands.
+        if get_u64(server + S_LOCKED) == 0 {
             let keymap = Xk.state_get_keymap(xkb)
             if Xk.keymap_key_get_syms_by_level(keymap, code + 8, Xk.state_key_get_layout(xkb, code + 8), 0, out) > 0 {
                 let sym = Xk.keysym_to_lower(get_u32(get_u64(out)))

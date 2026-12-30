@@ -19,6 +19,8 @@
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_idle_inhibit_v1.h>
 #include <wlr/types/wlr_output_management_v1.h>
+#include <wlr/types/wlr_gamma_control_v1.h>
+#include <wlr/types/wlr_output_power_management_v1.h>
 #include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
 #include <wlr/types/wlr_output.h>
@@ -120,6 +122,13 @@ int main(void) {
 	O(BUFFER_IMPL_END, struct wlr_buffer_impl, end_data_ptr_access);
 	O(OUTPUT_NAME, struct wlr_output, name);
 	O(OUTPUT_DATA, struct wlr_output, data);
+	O(OUTPUT_MODES, struct wlr_output, modes);
+	O(MODE_WIDTH, struct wlr_output_mode, width);
+	O(MODE_HEIGHT, struct wlr_output_mode, height);
+	O(MODE_REFRESH, struct wlr_output_mode, refresh);
+	O(MODE_LINK, struct wlr_output_mode, link);
+	O(X_CLASS, struct wlr_xwayland_surface, class);
+	O(X_TITLE, struct wlr_xwayland_surface, title);
 	O(REQUEST_STATE_STATE, struct wlr_output_event_request_state, state);
 	S(OUTPUT_STATE_SIZE, struct wlr_output_state);
 
@@ -259,6 +268,12 @@ int main(void) {
 	O(MOTION_UNACCEL_DX, struct wlr_pointer_motion_event, unaccel_dx);
 	O(MOTION_UNACCEL_DY, struct wlr_pointer_motion_event, unaccel_dy);
 	O(IDLE_INHIBIT_EV_NEW, struct wlr_idle_inhibit_manager_v1, events.new_inhibitor);
+	O(GAMMA_EV_SET, struct wlr_gamma_control_manager_v1, events.set_gamma);
+	O(GAMMA_OUTPUT, struct wlr_gamma_control_manager_v1_set_gamma_event, output);
+	O(GAMMA_CONTROL, struct wlr_gamma_control_manager_v1_set_gamma_event, control);
+	O(POWER_EV_SET_MODE, struct wlr_output_power_manager_v1, events.set_mode);
+	O(POWER_OUTPUT, struct wlr_output_power_v1_set_mode_event, output);
+	O(POWER_MODE, struct wlr_output_power_v1_set_mode_event, mode);
 	O(INHIBITOR_EV_DESTROY, struct wlr_idle_inhibitor_v1, events.destroy);
 	O(ACTIVATION_EV_REQUEST, struct wlr_xdg_activation_v1, events.request_activate);
 	O(ACTIVATE_SURFACE, struct wlr_xdg_activation_v1_request_activate_event, surface);
@@ -299,6 +314,7 @@ int main(void) {
 	O(X_EV_REQUEST_ACTIVATE, struct wlr_xwayland_surface, events.request_activate);
 	O(X_EV_ASSOCIATE, struct wlr_xwayland_surface, events.associate);
 	O(X_EV_DISSOCIATE, struct wlr_xwayland_surface, events.dissociate);
+	O(X_EV_SET_TITLE, struct wlr_xwayland_surface, events.set_title);
 	O(X_EV_SET_GEOMETRY, struct wlr_xwayland_surface, events.set_geometry);
 	O(CONFIGURE_X, struct wlr_xwayland_surface_configure_event, x);
 	O(CONFIGURE_Y, struct wlr_xwayland_surface_configure_event, y);

@@ -1,0 +1,233 @@
+/// The command socket: `$XDG_RUNTIME_DIR/acheron-<display>.sock`, open only to this user. A
+/// client sends one line; see `parse_request`.
+namespace acheron
+
+const AF_UNIX: i32 = 1
+/// SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC
+const SOCKET_KIND: i32 = 0x80801
+/// SOCK_NONBLOCK | SOCK_CLOEXEC
+const ACCEPT_FLAGS: i32 = 0x80800
+/// MSG_DONTWAIT | MSG_NOSIGNAL
+const SEND_FLAGS: i32 = 0x4040
+const MSG_DONTWAIT: i32 = 0x40
+const ADDRESS_SIZE: u64 = 110
+/// A line longer than this is not one of ours.
+const LONGEST: u64 = 65536
+
+pub struct Client {
+    fd: i32
+    source: u64
+    buffer: std.bytes.Bytes
+    subscribed: bool = false
+}
+
+/// A socket address for `path`, or zero if it is too long. The caller frees it.
+fn socket_address(path: str) -> u64 needs { Libc, std.Unsafe } {
+    if path.len() == 0 || path.len() > ADDRESS_SIZE - 3 { return 0 }
+    let at = alloc(ADDRESS_SIZE)
+    set_u8(at, AF_UNIX.to_u8())
+    for i in 0..path.len() {
+        set_u8(at + 2 + i, path.byte(i))
+    }
+    at
+}
+
+/// Listens at `path`, replacing what an earlier run left, and answers the descriptor.
+fn listen_at(server: u64, path: str) -> i32 needs { Libc, Wl, std.Unsafe } {
+    let address = socket_address(path)
+    if address == 0 { return -1 }
+    let _ = Libc.unlink(address + 2)
+    let fd = Libc.socket(AF_UNIX, SOCKET_KIND, 0)
+    if fd >= 0 && (Libc.bind(fd, address, ADDRESS_SIZE.to_u32()) != 0 || Libc.listen(fd, 16) != 0) {
+        let _ = Libc.close(fd)
+        fd = -1
+    }
+    Libc.free(address)
+    if fd >= 0 {
+        let events = Wl.display_get_event_loop(get_u64(server + S_DISPLAY))
+        // WL_EVENT_READABLE
+        let _ = Wl.event_loop_add_fd(events, fd, 1, Libc.on_ipc_address().raw(), server)
+    }
+    fd
+}
+
+@c_fn("ac_on_ipc")
+fn on_ipc(fd: i32, _mask: u32, server: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Libc } {
+            let kind = if fd.to_u32().to_u64() == get_u64(server + S_IPC) { E_IPC_ACCEPT } else { E_IPC_READ }
+            push_event(server, Event { kind, record: 0, a: fd.to_u32().to_u64() })
+        }
+    }
+    0
+}
+
+/// Sends all of `text`, or answers false: a client that does not keep up is dropped.
+fn send_text(fd: i32, text: str) -> bool needs { Libc, std.Unsafe } {
+    let at = c_string(text)
+    let sent = Libc.send(fd, at, text.len(), SEND_FLAGS)
+    Libc.free(at)
+    sent == text.len().to_i64()
+}
+
+fn Compositor.accept_client(mut c: Compositor, listener: i32) needs { Libc, Wl, std.Unsafe } {
+    let fd = Libc.accept4(listener, 0, 0, ACCEPT_FLAGS)
+    if fd < 0 { return }
+    let events = Wl.display_get_event_loop(get_u64(c.server + S_DISPLAY))
+    let source = Wl.event_loop_add_fd(events, fd, 1, Libc.on_ipc_address().raw(), c.server)
+    c.clients.push(Client { fd, source, buffer: std.bytes.Bytes.new() })
+}
+
+fn Compositor.drop_client(mut c: Compositor, fd: i32) needs { Libc, Wl } {
+    for client in c.clients {
+        if client.fd != fd { continue }
+        let _ = Wl.event_source_remove(client.source)
+        let _ = Libc.close(fd)
+    }
+    c.clients.retain { client => client.fd != fd }
+}
+
+/// Reads what a client sent and acts on each whole line. Answers whether the scene needs to
+/// be made to match again.
+fn Compositor.read_client(mut c: Compositor, fd: i32) -> bool needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let at: Option<u64> = .None
+    for i in 0..c.clients.len() {
+        if c.clients[i].fd == fd { at = .Some(i) }
+    }
+    let .Some(i) = at else { return false }
+    let block = alloc(4096)
+    let n = Libc.recv(fd, block, 4096, MSG_DONTWAIT)
+    for k in 0..std.num.max(n, 0).to_u64() {
+        c.clients[i].buffer.push_byte(get_u8(block + k))
+    }
+    Libc.free(block)
+    if n <= 0 || c.clients[i].buffer.len() > LONGEST {
+        c.drop_client(fd)
+        return false
+    }
+    let lines: Vec<str> = []
+    let rest = std.bytes.Bytes.new()
+    for k in 0..c.clients[i].buffer.len() {
+        let byte = c.clients[i].buffer.byte(k)
+        if byte == 10 {
+            lines.push(rest.to_str() ?? "")
+            rest = std.bytes.Bytes.new()
+        } else {
+            rest.push_byte(byte)
+        }
+    }
+    c.clients[i].buffer = rest
+    let changed = false
+    for one in lines {
+        if c.request(fd, one) { changed = true }
+    }
+    changed
+}
+
+fn Compositor.request(mut c: Compositor, fd: i32, line: str) -> bool needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(request) = parse_request(line) else {
+        let _ = send_text(fd, "error not understood\n")
+        c.drop_client(fd)
+        return false
+    }
+    match request {
+        .State => {
+            let _ = send_text(fd, c.state())
+            c.drop_client(fd)
+            return false
+        }
+        .Subscribe => {
+            for i in 0..c.clients.len() {
+                if c.clients[i].fd == fd { c.clients[i].subscribed = true }
+            }
+            if !send_text(fd, c.state()) { c.drop_client(fd) }
+            return false
+        }
+        .Do { action, arg, command } => c.perform(action, arg, command),
+        .Set { line: wanted } => if !c.set_live(wanted) {
+            let _ = send_text(fd, "error not understood\n")
+        },
+        .View { screen, ws } => {
+            for (id, name) in c.model.names {
+                if name == screen { c.model.active = id }
+            }
+            c.model.view(ws)
+        }
+        .Focus { window } => if c.numbered(window) is .Some(record) { c.model.reveal(record) },
+        .Close { window } => if c.numbered(window) is .Some(record) { view_close(record) },
+        .Activate { names } => c.activate(names),
+    }
+    let subscribed = false
+    for client in c.clients {
+        if client.fd == fd && client.subscribed { subscribed = true }
+    }
+    if !subscribed { c.drop_client(fd) }
+    true
+}
+
+/// The number a window goes by on the socket.
+fn Compositor.number(c: Compositor, record: u64) -> u64 {
+    (try c.numbers.get(record)).ok() ?? 0
+}
+
+fn Compositor.numbered(c: Compositor, number: u64) -> Option<u64> {
+    for record in c.views {
+        if c.number(record) == number { return .Some(record) }
+    }
+    .None
+}
+
+fn Compositor.activate(mut c: Compositor, names: Vec<str>) needs { std.Unsafe } {
+    let found: u64 = 0
+    for name in names {
+        // Most recently used last.
+        for record in c.model.history {
+            if get_u64(record + R_ALIVE) == 1 && app_matches(view_app_id(record), name) { found = record }
+        }
+        if found != 0 { break }
+    }
+    if found == 0 { return }
+    c.model.reveal(found)
+    // Another window covering the screen would hide it.
+    let ws = c.model.current_ws()
+    for i in 0..c.model.wins.len() {
+        if c.model.wins[i].ws == ws && c.model.wins[i].id != found { c.model.wins[i].fullscreen = false }
+    }
+}
+
+fn Compositor.state(c: Compositor) -> str needs { std.Unsafe } {
+    let windows: Vec<WindowLine> = []
+    let focused = c.model.focused() ?? 0
+    for w in c.model.wins {
+        if get_u64(w.id + R_ALIVE) != 1 { continue }
+        windows.push(WindowLine { number: c.number(w.id), ws: w.ws, focused: w.id == focused, app_id: view_app_id(w.id), title: view_title(w.id) })
+    }
+    let tops: Vec<(u64, u64)> = []
+    for s in c.model.screens {
+        if c.model.top(s.ws) is .Some(record) { tops.push((s.id, c.number(record))) }
+    }
+    state_text(c.model, windows, tops)
+}
+
+/// Tells subscribers, if anything they are told has changed.
+fn Compositor.publish(mut c: Compositor) needs { Libc, Wl, std.Unsafe } {
+    let watched = false
+    for client in c.clients {
+        if client.subscribed { watched = true }
+    }
+    if !watched { return }
+    let now = c.state()
+    if now == c.published { return }
+    c.published = now.clone()
+    c.broadcast(now)
+}
+
+fn Compositor.broadcast(mut c: Compositor, text: str) needs { Libc, Wl, std.Unsafe } {
+    let slow: Vec<i32> = []
+    for client in c.clients {
+        if client.subscribed && !send_text(client.fd, text) { slow.push(client.fd) }
+    }
+    for fd in slow {
+        c.drop_client(fd)
+    }
+}

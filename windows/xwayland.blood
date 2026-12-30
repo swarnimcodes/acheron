@@ -6,6 +6,7 @@ fn on_new_x_surface(server: u64, surface: u64) needs { Libc, Wl, std.Unsafe } {
     let record = new_record(server, KIND_VIEW, surface)
     set_u64(record + R_X11, 1)
     listen(record, surface + X_EV_DESTROY, T_X_DESTROY)
+    listen(record, surface + X_EV_SET_TITLE, T_TITLE)
     listen(record, surface + X_EV_ASSOCIATE, T_X_ASSOCIATE)
     listen(record, surface + X_EV_DISSOCIATE, T_X_DISSOCIATE)
     listen(record, surface + X_EV_REQUEST_CONFIGURE, T_X_CONFIGURE)

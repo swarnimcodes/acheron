@@ -20,6 +20,14 @@ pub struct Compositor {
     /// Physical devices, which a reload configures again.
     keyboards: Vec<u64>
     pointers: Vec<u64>
+    /// Who is on the command socket, what subscribers were last sent, and the number each
+    /// view goes by there.
+    clients: Vec<Client>
+    published: str = ""
+    numbers: Map<u64, u64>
+    next_number: u64 = 1
+    /// Something subscribers are told may have changed.
+    stale: bool = false
 }
 
 /// Runs a command without waiting for it.
@@ -89,6 +97,7 @@ fn Compositor.keep_dragged(mut c: Compositor, record: u64) needs { std.Unsafe } 
 }
 
 fn Compositor.apply(mut c: Compositor) needs { Libc, Wlr, std.Unsafe } {
+    c.model.remember()
     if get_u64(c.server + S_GRAB_MODE) != GRAB_NONE { c.keep_dragged(get_u64(c.server + S_GRAB_RECORD)) }
     let places = c.model.arrange(c.settings.border)
     let focused = c.model.focused() ?? 0
@@ -133,8 +142,13 @@ fn Compositor.act(mut c: Compositor, action: u32, bind: u64) needs { Li, Libc, W
     // A reload may have come between the key and here.
     if bind >= c.settings.binds.len() || c.settings.binds[bind].action != action { return }
     let arg = c.settings.binds[bind].arg
+    let command = c.settings.binds[bind].command.clone()
+    c.perform(action, arg, command)
+}
+
+fn Compositor.perform(mut c: Compositor, action: u32, arg: u32, command: str) needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, Wl } {
     if action == A_SPAWN {
-        spawn(c.settings.binds[bind].command)
+        spawn(command)
     } else if action == A_TERMINAL {
         spawn(c.settings.terminal)
     } else if action == A_LAUNCHER {
@@ -157,10 +171,26 @@ fn Compositor.act(mut c: Compositor, action: u32, bind: u64) needs { Li, Libc, W
         c.model.toggle_floating()
     } else if action == A_FULLSCREEN {
         c.model.toggle_fullscreen()
-    } else if action == A_NARROW {
-        c.model.widen(-50)
-    } else if action == A_WIDEN {
-        c.model.widen(50)
+    } else if action == A_SHRINK {
+        c.model.resize_split(-5)
+    } else if action == A_GROW {
+        c.model.resize_split(5)
+    } else if action == A_FOCUS_TOWARD {
+        c.model.focus_toward(dir_of(arg), c.settings.border)
+    } else if action == A_MOVE_TOWARD {
+        c.model.move_toward(dir_of(arg), c.settings.border)
+    } else if action == A_LAYOUT {
+        c.model.set_layout(layout_of(arg))
+    } else if action == A_NEXT_LAYOUT {
+        c.model.next_layout()
+    } else if action == A_PREVIOUS_VIEW {
+        c.model.view_previous()
+    } else if action == A_GAP_GROW {
+        c.model.step_gap(2)
+    } else if action == A_GAP_SHRINK {
+        c.model.step_gap(-2)
+    } else if action == A_GAP_RESET {
+        c.model.reset_gap()
     } else if action == A_NEXT_SCREEN {
         c.model.next_screen()
     } else if action == A_STATS {
@@ -170,23 +200,80 @@ fn Compositor.act(mut c: Compositor, action: u32, bind: u64) needs { Li, Libc, W
     }
 }
 
+/// Puts the config's say about layouts and monitors into the model.
+fn configure_model(mut m: Model, s: Settings) {
+    m.gap = s.gap
+    for ws in 1..=WORKSPACES {
+        m.layouts[ws.to_u64()] = s.layout
+        m.ratios[ws.to_u64()] = s.ratio
+    }
+    for (ws, layout) in s.workspace_layouts {
+        m.layouts[ws.to_u64()] = layout
+    }
+    m.set_homes(s.homes.view_of())
+}
+
+/// The size a window floats at, or `.None` to tile it: a dialog's own, or for one a rule
+/// names, most of the screen.
+fn Compositor.float_size(c: Compositor, record: u64) -> Option<(i32, i32)> needs { std.Unsafe } {
+    let own = floating_size(record)
+    if own.is_some() { return own }
+    let id = view_app_id(record)
+    let named = id.contains("polkit")
+    for rule in c.settings.floats {
+        if id.contains(rule) { named = true }
+    }
+    if !named { return .None }
+    let geometry = view_size(record)
+    if geometry.0 > 0 && geometry.1 > 0 { return .Some(geometry) }
+    let area = if c.model.screen_index(c.model.active) is .Some(i) { c.model.screens[i].usable } else { Box { w: 800, h: 600 } }
+    .Some((area.w * 3 / 5, area.h * 3 / 5))
+}
+
 /// Reads the config file again and puts it into effect. `exec` lines are for startup only.
 fn Compositor.reload(mut c: Compositor) needs { Li, Libc, Wlr, Xk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, Wl } {
     let settings = load_settings(c.config)
     write_settings(c.server, settings)
     // Only a changed line, so that a reload does not undo the key.
     if settings.stats != c.settings.stats { c.set_stats(settings.stats) }
-    c.model.gap = settings.gap
-    c.model.ratio = settings.ratio
+    configure_model(mut c.model, settings)
     c.settings = settings
-    for record in c.keyboards {
-        if get_u64(record + R_ALIVE) == 1 { configure_keyboard(c.server, get_u64(record + R_PTR)) }
+    for record in c.outputs {
+        if get_u64(record + R_ALIVE) == 1 { c.apply_monitor(record) }
     }
-    for record in c.pointers {
-        if get_u64(record + R_ALIVE) == 1 { configure_libinput(c.server, get_u64(record + R_PTR)) }
-    }
+    configure_devices(c.server, c.keyboards, c.pointers)
+    c.broadcast("reloaded\n")
     // Borders may have changed where nothing else did.
     c.told = Map.new()
+}
+
+/// A config line from the socket, in force until the next reload. False if it made no sense.
+fn Compositor.set_live(mut c: Compositor, line: str) -> bool needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, std.sys.Stdio } {
+    if !c.settings.apply_line(line) { return false }
+    write_settings(c.server, c.settings)
+    let (name, _) = first_word(line)
+    // Only these put layouts back to what the config says.
+    if name == "gap" {
+        c.model.gap = c.settings.gap
+    } else if name == "layout" || name == "ratio" || name == "workspace_layout" || name == "workspace_output" {
+        configure_model(mut c.model, c.settings)
+    } else if name == "monitor" {
+        for record in c.outputs {
+            if get_u64(record + R_ALIVE) == 1 { c.apply_monitor(record) }
+        }
+    }
+    configure_devices(c.server, c.keyboards, c.pointers)
+    c.told = Map.new()
+    true
+}
+
+fn configure_devices(server: u64, keyboards: Vec<u64>, pointers: Vec<u64>) needs { Li, Libc, Wlr, Xk, std.Unsafe } {
+    for record in keyboards {
+        if get_u64(record + R_ALIVE) == 1 { configure_keyboard(server, get_u64(record + R_PTR)) }
+    }
+    for record in pointers {
+        if get_u64(record + R_ALIVE) == 1 { configure_libinput(server, get_u64(record + R_PTR)) }
+    }
 }
 
 /// Frees a dead record, undoing what it stood for. Answers whether the layout changed.
@@ -197,6 +284,7 @@ fn Compositor.bury(mut c: Compositor, record: u64) -> bool needs { Libc, Wlr, st
         c.model.remove(record)
         c.views.retain { r => r != record }
         let _ = c.told.remove(record)
+        let _ = c.numbers.remove(record)
         // The surfaces are gone already; the borders go with the tree.
         let tree = get_u64(record + R_TREE)
         if tree != 0 { Wlr.node_destroy(tree + TREE_NODE) }
@@ -254,6 +342,15 @@ fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr,
         c.reload()
         return true
     }
+    if e.kind == E_TITLE {
+        c.stale = true
+        return false
+    }
+    if e.kind == E_IPC_ACCEPT {
+        c.accept_client(e.a.to_u32().to_i32())
+        return false
+    }
+    if e.kind == E_IPC_READ { return c.read_client(e.a.to_u32().to_i32()) }
     // Something that has since died needs nothing more done.
     if get_u64(e.record + R_ALIVE) != 1 { return false }
     if e.kind == E_KEYBOARD_NEW {
@@ -266,12 +363,14 @@ fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr,
     }
     if e.kind == E_VIEW_NEW {
         c.views.push(e.record)
+        c.numbers.insert(e.record, c.next_number)
+        c.next_number += 1
         return false
     }
     if e.kind == E_VIEW_MAP {
         // It may have gone again already.
         if get_u64(e.record + R_MAPPED) == 0 { return false }
-        c.model.add(e.record, floating_size(e.record))
+        c.model.add(e.record, c.float_size(e.record))
         if view_wants_fullscreen(e.record) { c.model.set_fullscreen(e.record, true) }
     } else if e.kind == E_VIEW_UNMAP {
         c.model.remove(e.record)
@@ -301,6 +400,7 @@ fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr,
         c.keep_dragged(e.record)
     } else if e.kind == E_OUTPUT_NEW {
         c.outputs.push(e.record)
+        c.apply_monitor(e.record)
         c.arrange_layers()
     } else if e.kind == E_OUTPUT_CHANGED {
         c.arrange_layers()
@@ -338,7 +438,14 @@ fn Compositor.run(mut c: Compositor) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe, 
                 if c.handle(e) { changed = true }
             }
         }
-        if changed { c.apply() }
+        if changed {
+            c.apply()
+            c.stale = true
+        }
+        if c.stale {
+            c.publish()
+            c.stale = false
+        }
         Wl.display_flush_clients(display)
         if get_u64(c.server + S_QUIT) != 0 { break }
         if Wl.event_loop_dispatch(event_loop, -1) < 0 { break }

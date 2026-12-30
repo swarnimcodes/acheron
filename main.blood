@@ -1,12 +1,21 @@
 /// acheron: a Wayland compositor on wlroots.
 namespace acheron
 
-const USAGE: str = "usage: acheron [--start <command>]... [--print-config]\n  --start         run a command once the compositor is up\n  --print-config  show the built-in config, to copy to ~/.config/acheron/config\n  ACHERON_MOD=alt uses Alt for key bindings, for running inside another compositor\n"
+const USAGE: str = "usage: acheron [--start <command>]... [--print-config]\n       acheron msg state | subscribe | do <action> | set <config line> | focus <n> | close <n> | activate <app>\n  --start         run a command once the compositor is up\n  --print-config  show the built-in config, to copy to ~/.config/acheron/config\n  ACHERON_MOD=alt uses Alt for key bindings, for running inside another compositor\n"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let arguments = std.os.args()
     let commands: Vec<str> = []
     let i: u64 = 0
+    if arguments.len() > 1 && arguments[0] == "msg" {
+        let words: Vec<str> = []
+        for k in 1..arguments.len() {
+            words.push(arguments[k].clone())
+        }
+        provide { std.Unsafe } {
+            provide { Libc } { return send_message(std.text.join(words, " ")) }
+        }
+    }
     while i < arguments.len() {
         if arguments[i] == "--start" && i + 1 < arguments.len() {
             commands.push(arguments[i + 1].clone())
@@ -40,8 +49,7 @@ fn run(commands: Vec<str>) -> u8 needs { Li, Libc, Vk, Wl, Wlr, Xk, std.Unsafe, 
     }
     watch_config(server, path)
     let .Some(compositor) = start(server, settings, path) else { return 1 }
-    compositor.model.gap = compositor.settings.gap
-    compositor.model.ratio = compositor.settings.ratio
+    configure_model(mut compositor.model, compositor.settings)
     raise_priority(server)
     set_u64(server + S_FULL, if (std.sys.Env.var_non_empty("ACHERON_DAMAGE") ?? "") == "off" { 1u64 } else { 0 })
     let late = std.sys.Env.var_non_empty("ACHERON_LATE") ?? ""

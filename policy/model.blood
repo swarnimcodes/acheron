@@ -31,9 +31,19 @@ pub struct Model {
     history: Vec<u64>
     screens: Vec<Screen>
     active: u64 = 0
-    /// The master's share of the width, in thousandths.
-    ratio: i32 = 550
+    /// Each workspace's layout and split, indexed by its number; slot 0 is unused.
+    layouts: Vec<Layout>
+    ratios: Vec<i32>
     gap: i32 = 8
+    /// What the gap keys have added to it.
+    gap_offset: i32 = 0
+    /// The monitor each workspace belongs to, by connector name; empty for any.
+    homes: Vec<str>
+    /// Connector names by screen id.
+    names: Vec<(u64, str)>
+    /// The workspace in view when last looked at, and the one before it, or zero.
+    current: u32 = 0
+    previous: u32 = 0
 }
 
 @derive(Copy, Eq, Show)
@@ -46,7 +56,13 @@ pub struct Place {
 }
 
 pub fn Model.new() -> Model {
-    Model { wins: [], history: [], screens: [] }
+    let m = Model { wins: [], history: [], screens: [], layouts: [], ratios: [], homes: [], names: [] }
+    for _ in 0..=WORKSPACES {
+        m.layouts.push(.Bsp)
+        m.ratios.push(55)
+        m.homes.push("")
+    }
+    m
 }
 
 fn Model.index(m: Model, id: u64) -> Option<u64> {
@@ -74,24 +90,88 @@ fn Model.shown(m: Model, ws: u32) -> Option<u64> {
     .None
 }
 
-/// Adds a screen, or updates the one with this id. A new one shows the first workspace that
-/// no other is showing.
-pub fn Model.set_screen(mut m: Model, id: u64, area: Box, usable: Box) {
+/// The connected screen that `ws` is assigned to. `.None` when it is unassigned or its
+/// monitor is absent, which lets any screen show it.
+pub fn Model.home(m: Model, ws: u32) -> Option<u64> {
+    let want = m.homes[ws.to_u64()].clone()
+    if want.is_empty() { return .None }
+    for (id, name) in m.names {
+        if name == want && m.screen_index(id).is_some() { return .Some(id) }
+    }
+    .None
+}
+
+/// A workspace not on view for `screen`: one of its own if possible.
+fn Model.free_workspace(m: Model, screen: u64) -> u32 {
+    let spare: u32 = 0
+    for ws in 1..=WORKSPACES {
+        if m.shown(ws).is_some() { continue }
+        if m.home(ws) is .Some(h) {
+            if h == screen { return ws }
+        } else if spare == 0 {
+            spare = ws
+        }
+    }
+    std.num.max(spare, 1)
+}
+
+/// Gives every screen that shows another monitor's workspace, or one already on view, a
+/// workspace of its own.
+fn Model.settle(mut m: Model) {
+    for i in 0..m.screens.len() {
+        let s = m.screens[i]
+        let elsewhere = if m.home(s.ws) is .Some(h) { h != s.id } else { false }
+        let taken = false
+        for k in 0..i {
+            if m.screens[k].ws == s.ws { taken = true }
+        }
+        if elsewhere || taken { m.screens[i].ws = m.free_workspace(s.id) }
+    }
+}
+
+/// Shows the first workspace assigned to a screen, unless it already shows one of them.
+fn Model.claim(mut m: Model, screen: u64) {
+    let .Some(i) = m.screen_index(screen) else { return }
+    if m.home(m.screens[i].ws) == Option<u64>.Some(screen) { return }
+    for ws in 1..=WORKSPACES {
+        if m.home(ws) == Option<u64>.Some(screen) {
+            m.screens[i].ws = ws
+            break
+        }
+    }
+    m.settle()
+}
+
+/// Assigns workspaces to monitors, by connector name, and puts that into effect.
+pub fn Model.set_homes(mut m: Model, homes: [str]) {
+    for ws in 1..=WORKSPACES {
+        m.homes[ws.to_u64()] = if ws.to_u64() < homes.len() { homes[ws.to_u64()].clone() } else { "" }
+    }
+    for i in 0..m.screens.len() {
+        m.claim(m.screens[i].id)
+    }
+    m.settle()
+}
+
+/// Adds a screen, or updates the one with this id. A new one shows a workspace of its own if
+/// it has one, else the first that no other is showing.
+pub fn Model.set_screen(mut m: Model, id: u64, name: str, area: Box, usable: Box) {
     if m.screen_index(id) is .Some(i) {
         m.screens[i].area = area
         m.screens[i].usable = usable
         return
     }
-    let ws: u32 = 1
-    while ws < WORKSPACES && m.shown(ws).is_some() {
-        ws += 1
-    }
+    m.names.retain { n => n.0 != id }
+    m.names.push((id, name.clone()))
+    let ws = m.free_workspace(id)
     m.screens.push(Screen { id, area, usable, ws })
     if m.active == 0 { m.active = id }
+    m.claim(id)
 }
 
 pub fn Model.remove_screen(mut m: Model, id: u64) {
     m.screens.retain { s => s.id != id }
+    m.names.retain { n => n.0 != id }
     if m.active == id { m.active = if m.screens.is_empty() { 0u64 } else { m.screens[0].id } }
 }
 
@@ -128,7 +208,11 @@ pub fn Model.reveal(mut m: Model, id: u64) {
 
 /// The most recently focused window of the active screen's workspace.
 pub fn Model.focused(m: Model) -> Option<u64> {
-    let ws = m.current_ws()
+    m.top(m.current_ws())
+}
+
+/// The most recently focused window of a workspace.
+pub fn Model.top(m: Model, ws: u32) -> Option<u64> {
     let n = m.history.len()
     for k in 0..n {
         let id = m.history[n - 1 - k]
@@ -177,12 +261,32 @@ pub fn Model.promote(mut m: Model) {
     m.focus(chosen)
 }
 
-/// Shows a workspace on the active screen. If another screen has it, the two swap.
+/// Shows a workspace. One that belongs to a monitor appears there; one already on view takes
+/// the focus to its screen; any other appears on the active screen.
 pub fn Model.view(mut m: Model, ws: u32) {
     if ws < 1 || ws > WORKSPACES { return }
-    let .Some(here) = m.screen_index(m.active) else { return }
-    if m.shown(ws) is .Some(there) { m.screens[there].ws = m.screens[here].ws }
-    m.screens[here].ws = ws
+    if m.home(ws) is .Some(h) {
+        if m.screen_index(h) is .Some(i) {
+            m.screens[i].ws = ws
+            m.active = h
+        }
+    } else if m.shown(ws) is .Some(there) {
+        m.active = m.screens[there].id
+    } else if m.screen_index(m.active) is .Some(here) {
+        m.screens[here].ws = ws
+    }
+}
+
+/// Notes a change of the workspace in view, however it came about.
+pub fn Model.remember(mut m: Model) {
+    let ws = m.current_ws()
+    if ws == m.current { return }
+    m.previous = m.current
+    m.current = ws
+}
+
+pub fn Model.view_previous(mut m: Model) {
+    if m.previous != 0 { m.view(m.previous) }
 }
 
 pub fn Model.send(mut m: Model, ws: u32) {
@@ -193,7 +297,14 @@ pub fn Model.send(mut m: Model, ws: u32) {
 
 pub fn Model.toggle_floating(mut m: Model) {
     let .Some(id) = m.focused() else { return }
-    if m.index(id) is .Some(i) { m.wins[i].floating = !m.wins[i].floating }
+    let .Some(i) = m.index(id) else { return }
+    m.wins[i].floating = !m.wins[i].floating
+    if !m.wins[i].floating { return }
+    if m.shown(m.wins[i].ws) is .Some(s) {
+        let area = m.screens[s].usable
+        let (w, h) = (area.w * 3 / 5, area.h * 3 / 5)
+        m.wins[i].place = Box { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
+    }
 }
 
 /// Floats a window where it is now, so that it can be dragged.
@@ -213,8 +324,89 @@ pub fn Model.toggle_fullscreen(mut m: Model) {
     if m.index(id) is .Some(i) { m.wins[i].fullscreen = !m.wins[i].fullscreen }
 }
 
-pub fn Model.widen(mut m: Model, by: i32) {
-    m.ratio = std.num.min(std.num.max(m.ratio + by, 150), 850)
+/// Moves the split of the workspace in view, in percent.
+pub fn Model.resize_split(mut m: Model, by: i32) {
+    let ws = m.current_ws().to_u64()
+    m.ratios[ws] = std.num.clamp(m.ratios[ws] + by, 10, 90)
+}
+
+pub fn Model.set_layout(mut m: Model, layout: Layout) {
+    let ws = m.current_ws().to_u64()
+    m.layouts[ws] = layout
+}
+
+pub fn Model.next_layout(mut m: Model) {
+    let ws = m.current_ws().to_u64()
+    m.layouts[ws] = layout_of(layout_number(m.layouts[ws]) + 1)
+}
+
+/// The gap in force: the config's, and what the keys have added.
+pub fn Model.window_gap(m: Model) -> i32 {
+    std.num.clamp(m.gap + m.gap_offset, 0, 200)
+}
+
+pub fn Model.step_gap(mut m: Model, by: i32) {
+    // Kept as a difference from the config, and never pushed past what the config could say.
+    m.gap_offset = std.num.clamp(m.window_gap() + by, 0, 200) - m.gap
+}
+
+pub fn Model.reset_gap(mut m: Model) {
+    m.gap_offset = 0
+}
+
+/// The window next to the focused one in direction `dir`. In monocle, where all share one
+/// place, direction means order.
+fn Model.toward(m: Model, dir: Dir, border: i32) -> Option<u64> {
+    let .Some(from) = m.focused() else { return .None }
+    let .Some(i) = m.index(from) else { return .None }
+    let ws = m.wins[i].ws
+    if m.layouts[ws.to_u64()] == .Monocle && !m.wins[i].floating {
+        let here: Vec<u64> = []
+        for w in m.wins {
+            if w.ws == ws { here.push(w.id) }
+        }
+        let n = here.len()
+        for k in 0..n {
+            if here[k] == from { return .Some(here[(k + if dir == .Left || dir == .Up { n - 1 } else { 1 }) % n]) }
+        }
+        return .None
+    }
+    let ids: Vec<u64> = []
+    let boxes: Vec<Box> = []
+    let at: u64 = 0
+    for p in m.arrange(border) {
+        let .Some(k) = m.index(p.id) else { continue }
+        // Columns scrolled out of sight can still be reached; other screens' only if on view.
+        if m.wins[k].ws != ws && !p.visible { continue }
+        if p.id == from { at = ids.len() }
+        ids.push(p.id)
+        boxes.push(p.box)
+    }
+    if neighbor(boxes.view_of(), at, dir) is .Some(j) { .Some(ids[j]) } else { .None }
+}
+
+pub fn Model.focus_toward(mut m: Model, dir: Dir, border: i32) {
+    if m.toward(dir, border) is .Some(id) { m.focus(id) }
+}
+
+/// Moves the focused window: a floating one by a step, a tiled one into its neighbour's place.
+pub fn Model.move_toward(mut m: Model, dir: Dir, border: i32) {
+    let .Some(id) = m.focused() else { return }
+    let .Some(i) = m.index(id) else { return }
+    if m.wins[i].floating {
+        let dx: i32 = match dir { .Left => -40, .Right => 40, _ => 0 }
+        let dy: i32 = match dir { .Up => -40, .Down => 40, _ => 0 }
+        m.wins[i].place.x += dx
+        m.wins[i].place.y += dy
+        return
+    }
+    let .Some(other) = m.toward(dir, border) else { return }
+    let .Some(j) = m.index(other) else { return }
+    let ws = m.wins[i].ws
+    m.wins[i].ws = m.wins[j].ws
+    m.wins[j].ws = ws
+    m.wins.swap(i, j)
+    m.focus(id)
 }
 
 pub fn Model.next_screen(mut m: Model) {
@@ -222,10 +414,6 @@ pub fn Model.next_screen(mut m: Model) {
     if n == 0 { return }
     let at = m.screen_index(m.active) ?? 0
     m.active = m.screens[(at + 1) % n].id
-}
-
-fn inset(b: Box, by: i32) -> Box {
-    Box { x: b.x + by, y: b.y + by, w: std.num.max(b.w - 2 * by, 1), h: std.num.max(b.h - 2 * by, 1) }
 }
 
 /// Where everything goes. `border` is the width drawn around each window, which the box
@@ -246,19 +434,26 @@ pub fn Model.arrange(m: Model, border: i32) -> Vec<Place> {
                 tiled.push(i)
             }
         }
-        let n = tiled.len()
-        if n == 0 { continue }
-        let area = inset(s.usable, m.gap)
-        let stacked = (n - 1).to_u32().to_i32()
-        let master = if n == 1 { area.w } else { (area.w - m.gap) * m.ratio / 1000 }
-        places[tiled[0]].box = inset(Box { w: master, ..area }, border)
-        let y = area.y
-        for k in 1..n {
-            // Each takes its share of what is left, so that rounding never leaves a gap.
-            let left = stacked - (k - 1).to_u32().to_i32()
-            let h = (area.y + area.h - y - (left - 1) * m.gap) / left
-            places[tiled[k]].box = inset(Box { x: area.x + master + m.gap, y, w: area.w - master - m.gap, h }, border)
-            y += h + m.gap
+        if tiled.is_empty() { continue }
+        // Scrolling keeps the column last focused in the middle.
+        let focus: u64 = 0
+        let found = false
+        let n = m.history.len()
+        for k in 0..n {
+            if found { break }
+            for j in 0..tiled.len() {
+                if m.wins[tiled[j]].id == m.history[n - 1 - k] {
+                    focus = j
+                    found = true
+                    break
+                }
+            }
+        }
+        let ws = s.ws.to_u64()
+        let boxes = tile(m.layouts[ws], s.usable, tiled.len(), focus, m.ratios[ws], m.window_gap())
+        for j in 0..tiled.len() {
+            places[tiled[j]].box = inset(boxes[j], border)
+            places[tiled[j]].visible = overlaps(boxes[j], s.area)
         }
     }
     places

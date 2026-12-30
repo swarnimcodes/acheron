@@ -1,0 +1,37 @@
+/// `acheron msg ...`: sends one line to the running compositor and prints what comes back.
+namespace acheron
+
+fn send_message(line: str) -> u8 needs { Libc, std.Unsafe, std.sys.Env, std.sys.Stdio } {
+    let path = std.sys.Env.var_non_empty("ACHERON_SOCKET") ?? ""
+    let address = socket_address(path)
+    if address == 0 {
+        std.sys.Stdio.eprintln("acheron: ACHERON_SOCKET is not set; is acheron running?")
+        return 1
+    }
+    // Waiting, unlike the server's.
+    let fd = Libc.socket(AF_UNIX, 1, 0)
+    let joined = fd >= 0 && Libc.connect(fd, address, ADDRESS_SIZE.to_u32()) == 0
+    Libc.free(address)
+    if !joined || !send_text(fd, "$line\n") {
+        std.sys.Stdio.eprintln("acheron: cannot reach $path")
+        return 1
+    }
+    let block = alloc(4096)
+    let status: u8 = 0
+    let got = std.bytes.Bytes.new()
+    loop {
+        let n = Libc.recv(fd, block, 4096, 0)
+        if n <= 0 { break }
+        // Straight to standard output, as it arrives.
+        let _ = Libc.write(1, block, n.to_u64())
+        if got.len() < 5 {
+            for k in 0..n.to_u64() {
+                got.push_byte(get_u8(block + k))
+            }
+            if (got.to_str() ?? "").starts_with("error") { status = 1 }
+        }
+    }
+    Libc.free(block)
+    let _ = Libc.close(fd)
+    status
+}

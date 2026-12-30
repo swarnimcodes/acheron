@@ -1,0 +1,29 @@
+namespace acheron
+
+test "requests are read, and nonsense is refused" {
+    assert parse_request("state") is .Some(.State)
+    assert parse_request("do view 3") is .Some(.Do { action: 7, arg: 3, .. })
+    assert parse_request("do spawn foot -e top") is .Some(.Do { .. })
+    assert parse_request("view eDP-1 4") is .Some(.View { ws: 4, .. })
+    assert parse_request("view eDP-1 12").is_none()
+    assert parse_request("focus 12") is .Some(.Focus { window: 12 })
+    assert parse_request("set gap 4") is .Some(.Set { .. })
+    assert parse_request("do fly").is_none() && parse_request("focus x").is_none() && parse_request("").is_none()
+}
+
+test "an application's window is found by its name" {
+    assert app_matches("org.mozilla.firefox", "Firefox")
+    assert app_matches("google-chrome", "Google Chrome")
+    assert !app_matches("foot", "footclient") && !app_matches("", "foot")
+}
+
+test "the state keeps its shape whatever a title holds" {
+    let m = Model.new()
+    m.set_screen(1, "eDP-1", Box { w: 100, h: 100 }, Box { w: 100, h: 100 })
+    m.add(5, .None)
+    let lines: Vec<WindowLine> = []
+    lines.push(WindowLine { number: 1, ws: 1, focused: true, app_id: "foot", title: "a\tb\nc" })
+    let text = state_text(m, lines, [(1u64, 1u64)])
+    assert text.starts_with("screen\teDP-1\t1\t1\t1\nworkspace\t1\t1\tbsp\t\n")
+    assert text.contains("window\t1\t1\t1\tfoot\ta b c\nend\n")
+}

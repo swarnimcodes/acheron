@@ -1,0 +1,116 @@
+/// The command socket's words: what a line from a client asks for, and how the state is
+/// written. No I/O.
+namespace acheron
+
+pub enum Request {
+    /// The state, once.
+    State
+    /// The state now, and again whenever it changes.
+    Subscribe
+    /// An action, in the words a binding uses.
+    Do { action: u32, arg: u32, command: str }
+    /// A config line, in force until the next reload.
+    Set { line: str }
+    /// A workspace on the named screen, as clicking a bar asks.
+    View { screen: str, ws: u32 }
+    /// A window by number.
+    Focus { window: u64 }
+    Close { window: u64 }
+    /// The most recently used window of the first of these applications that has one.
+    Activate { names: Vec<str> }
+}
+
+pub fn parse_request(line: str) -> Option<Request> {
+    let (verb, rest) = first_word(line)
+    match verb {
+        "state" => if rest.is_empty() { .Some(.State) } else { .None },
+        "subscribe" => if rest.is_empty() { .Some(.Subscribe) } else { .None },
+        "do" => {
+            let .Some((action, arg, command)) = parse_action(rest) else { return .None }
+            .Some(.Do { action, arg, command })
+        }
+        "set" => if rest.is_empty() { .None } else { .Some(.Set { line: rest }) },
+        "view" => {
+            let (screen, number) = first_word(rest)
+            let ws = window_number(number) ?? 0
+            if screen.is_empty() || ws == 0 || ws > WORKSPACES.to_u64() { return .None }
+            .Some(.View { screen, ws: ws.to_u32() })
+        }
+        "focus" => window_number(rest).map { move window => Request.Focus { window } },
+        "close" => window_number(rest).map { move window => Request.Close { window } },
+        "activate" => {
+            let names = rest.split("\t")
+            names.retain { n => !n.is_empty() }
+            if names.is_empty() { .None } else { .Some(.Activate { names }) }
+        }
+        _ => .None,
+    }
+}
+
+fn window_number(s: str) -> Option<u64> {
+    let n = std.num.parse_u64(s) ?? 0
+    if n == 0 { .None } else { .Some(n) }
+}
+
+/// Whether a window with this `app_id` belongs to an application called `name`: the same
+/// word, ignoring case, spaces and a reverse-domain prefix.
+pub fn app_matches(app_id: str, name: str) -> bool {
+    let id = app_id.lower()
+    let wanted = name.lower().replace(" ", "-")
+    if id.is_empty() || wanted.is_empty() { return false }
+    id == wanted || last_part(id) == wanted || id == last_part(wanted)
+}
+
+/// What follows the last full stop, as `firefox` in `org.mozilla.firefox`.
+fn last_part(name: str) -> str {
+    let parts = name.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+/// A field of the state: tabs and line ends would break its shape.
+fn field(s: str) -> str {
+    s.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+}
+
+pub struct WindowLine {
+    number: u64
+    ws: u32
+    focused: bool
+    app_id: str
+    title: str
+}
+
+/// The state, one tab-separated line a thing, ending with `end`:
+///
+///     screen NAME WORKSPACE ACTIVE TOP
+///     workspace NUMBER WINDOWS LAYOUT HOME
+///
+/// `TOP` is the number of the window last focused on that screen, or 0; `HOME` is the monitor
+/// the workspace belongs to, or empty.
+///     window NUMBER WORKSPACE FOCUSED APP_ID TITLE
+pub fn state_text(m: Model, windows: Vec<WindowLine>, tops: Vec<(u64, u64)>) -> str {
+    let out = ""
+    for s in m.screens {
+        let name = ""
+        for (id, n) in m.names {
+            if id == s.id { name = n.clone() }
+        }
+        let top: u64 = 0
+        for (id, number) in tops {
+            if id == s.id { top = number }
+        }
+        out.push("screen\t${field(name)}\t${s.ws}\t${if s.id == m.active { 1u64 } else { 0 }}\t$top\n")
+    }
+    for ws in 1..=WORKSPACES {
+        let count: u64 = 0
+        for w in m.wins {
+            if w.ws == ws { count += 1 }
+        }
+        out.push("workspace\t$ws\t$count\t${layout_name(m.layouts[ws.to_u64()])}\t${field(m.homes[ws.to_u64()].clone())}\n")
+    }
+    for w in windows {
+        out.push("window\t${w.number}\t${w.ws}\t${if w.focused { 1u64 } else { 0 }}\t${field(w.app_id)}\t${field(w.title)}\n")
+    }
+    out.push("end\n")
+    out
+}

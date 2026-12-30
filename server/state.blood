@@ -105,7 +105,14 @@ pub const S_ATTRIBS: u64 = 1024
 pub const S_BOX: u64 = 1056
 /// What `ACHERON_LATE` chose (`render/pace.blood`).
 pub const S_LATE: u64 = 1088
-pub const SERVER_SIZE: u64 = 1096
+/// Whether the pointer takes the focus with it, the view it was last over, and natural scroll
+/// for mice.
+pub const S_FOLLOW: u64 = 1096
+pub const S_HOVERED: u64 = 1104
+pub const S_MOUSE_NATURAL: u64 = 1112
+/// The command socket's listening descriptor.
+pub const S_IPC: u64 = 1120
+pub const SERVER_SIZE: u64 = 1128
 pub const GRAB_NONE: u64 = 0
 pub const GRAB_MOVE: u64 = 1
 pub const GRAB_RESIZE: u64 = 2
@@ -181,6 +188,11 @@ pub const E_STATS: u64 = 19
 pub const E_RENDER_NOTE: u64 = 20
 /// The mouse let go of the window it was moving or resizing.
 pub const E_GRAB_END: u64 = 21
+/// Someone connected to the command socket, or sent to it: `a` is the descriptor.
+pub const E_IPC_ACCEPT: u64 = 22
+pub const E_IPC_READ: u64 = 23
+/// A window renamed itself.
+pub const E_TITLE: u64 = 24
 const EVENT_SIZE: u64 = 32
 
 fn push_event(server: u64, event: Event) needs { Libc, std.Unsafe } {

@@ -49,6 +49,7 @@ fn on_new_toplevel(server: u64, toplevel: u64) needs { Libc, Wl, Wlr, std.Unsafe
     listen(record, surface + SURFACE_EV_UNMAP, T_UNMAP)
     listen(record, surface + SURFACE_EV_COMMIT, T_COMMIT)
     listen(record, toplevel + TOPLEVEL_EV_DESTROY, T_DESTROY)
+    listen(record, toplevel + TOPLEVEL_EV_SET_TITLE, T_TITLE)
     listen(record, toplevel + TOPLEVEL_EV_REQUEST_FULLSCREEN, T_REQ_FULLSCREEN)
     listen(record, toplevel + TOPLEVEL_EV_REQUEST_MAXIMIZE, T_REQ_MAXIMIZE)
     listen(record, toplevel + TOPLEVEL_EV_REQUEST_MOVE, T_REQ_MOVE)

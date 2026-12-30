@@ -3,7 +3,10 @@ namespace acheron
 fn one_screen() -> Model {
     let m = Model.new()
     m.gap = 10
-    m.set_screen(100, Box { w: 1000, h: 800 }, Box { y: 40, w: 1000, h: 760 })
+    for ws in 1..=WORKSPACES {
+        m.layouts[ws.to_u64()] = .Tall
+    }
+    m.set_screen(100, "eDP-1", Box { w: 1000, h: 800 }, Box { y: 40, w: 1000, h: 760 })
     m
 }
 
@@ -68,10 +71,13 @@ test "a window sent away is hidden until its workspace is shown" {
 
 test "screens show different workspaces and swap them" {
     let m = one_screen()
-    m.set_screen(200, Box { x: 1000, w: 500, h: 500 }, Box { x: 1000, w: 500, h: 500 })
+    m.set_screen(200, "HDMI-A-1", Box { x: 1000, w: 500, h: 500 }, Box { x: 1000, w: 500, h: 500 })
     assert m.screens[0].ws == 1 && m.screens[1].ws == 2
+    // One already on view takes the focus to its screen.
     m.view(2)
-    assert m.screens[0].ws == 2 && m.screens[1].ws == 1
+    assert m.screens[0].ws == 1 && m.active == 200
+    m.view(1)
+    assert m.active == 100
     m.remove_screen(100)
     assert m.active == 200
 }
@@ -100,4 +106,94 @@ test "a window that asks for focus is brought into view" {
     m.send(4)
     m.reveal(1)
     assert m.current_ws() == 4 && m.focused() == .Some(1u64)
+}
+
+fn three() -> Model {
+    let m = one_screen()
+    m.add(1, .None)
+    m.add(2, .None)
+    m.add(3, .None)
+    m
+}
+
+test "each layout places three windows its own way" {
+    let m = three()
+    m.set_layout(.Bsp)
+    let b = boxes(m)
+    assert b[0].h == 740 && b[1].x == b[2].x && b[1].y < b[2].y
+    m.set_layout(.Monocle)
+    let one = boxes(m)
+    assert one[0] == one[2] && one[0] == Box { x: 10, y: 50, w: 980, h: 740 }
+    m.set_layout(.Scrolling)
+    // The focused column is centred, and those out of sight are not shown.
+    let places = m.arrange(0)
+    assert places[2].visible && places[2].box.x == (1000 - places[2].box.w) / 2
+    assert !places[0].visible
+    m.next_layout()
+    assert m.layouts[1] == .Bsp
+}
+
+test "focus and windows move by direction" {
+    let m = three()
+    m.focus_toward(.Left, 0)
+    assert m.focused() == .Some(1u64)
+    m.focus_toward(.Right, 0)
+    m.focus_toward(.Down, 0)
+    assert m.focused() == .Some(3u64)
+    m.move_toward(.Left, 0)
+    assert m.wins[0].id == 3 && m.focused() == .Some(3u64)
+}
+
+test "monocle steps in order, whichever the direction" {
+    let m = three()
+    m.set_layout(.Monocle)
+    m.focus_toward(.Right, 0)
+    assert m.focused() == .Some(1u64)
+    m.focus_toward(.Left, 0)
+    assert m.focused() == .Some(3u64)
+}
+
+test "the previous workspace is the one looked at before" {
+    let m = one_screen()
+    m.remember()
+    m.view(4)
+    m.remember()
+    m.view_previous()
+    assert m.current_ws() == 1
+    m.remember()
+    m.view_previous()
+    assert m.current_ws() == 4
+}
+
+test "a workspace appears on its own monitor, and elsewhere while that is away" {
+    let m = one_screen()
+    let homes: Vec<str> = ["", "eDP-1", "eDP-1", "eDP-1", "eDP-1", "HDMI-A-1", "HDMI-A-1"]
+    m.set_homes(homes.view_of())
+    m.set_screen(200, "HDMI-A-1", Box { x: 1000, w: 500, h: 500 }, Box { x: 1000, w: 500, h: 500 })
+    assert m.screens[0].ws == 1 && m.screens[1].ws == 5
+    m.view(6)
+    assert m.active == 200 && m.screens[1].ws == 6
+    m.view(2)
+    assert m.active == 100 && m.screens[0].ws == 2 && m.screens[1].ws == 6
+    m.remove_screen(200)
+    m.view(6)
+    assert m.screens[0].ws == 6
+}
+
+test "the gap keys add to the configured gap, and reset" {
+    let m = one_screen()
+    m.add(1, .None)
+    m.step_gap(2)
+    assert boxes(m)[0].x == 12
+    m.step_gap(-100)
+    assert m.window_gap() == 0
+    m.reset_gap()
+    assert m.window_gap() == 10
+}
+
+test "floating by key centres the window at three fifths" {
+    let m = one_screen()
+    m.add(1, .None)
+    m.toggle_floating()
+    assert m.arrange(0)[0].box == Box { x: 200, y: 192, w: 600, h: 456 }
 }

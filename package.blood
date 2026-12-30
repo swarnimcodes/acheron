@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "acheron.main"
     ffi: Ffi {
-        symbols: ["wl_*", "wlr_*", "pixman_*", "egl*", "gl*", "vk*", "memset", "dup", "close", "poll", "xkb_*", "libinput_*", "calloc", "free", "realloc", "setenv", "system", "clock_gettime", "sched_setscheduler", "getenv", "unsetenv", "inotify_init1", "inotify_add_watch", "read", "ac_on_config", "ac_on_backend", "ac_on_host_gone", "ac_on_signal", "ac_on_stats", "ac_on_late", "ac_on_tell", "ac_buffer_destroy", "ac_buffer_begin", "ac_buffer_end", "ac_accepts_input"]
+        symbols: ["wl_*", "wlr_*", "pixman_*", "egl*", "gl*", "vk*", "memset", "dup", "close", "poll", "xkb_*", "libinput_*", "calloc", "free", "realloc", "setenv", "system", "clock_gettime", "sched_setscheduler", "getenv", "unsetenv", "inotify_init1", "inotify_add_watch", "read", "write", "socket", "bind", "listen", "accept4", "connect", "send", "recv", "unlink", "ac_on_ipc", "ac_on_config", "ac_on_backend", "ac_on_host_gone", "ac_on_signal", "ac_on_stats", "ac_on_late", "ac_on_tell", "ac_buffer_destroy", "ac_buffer_begin", "ac_buffer_end", "ac_accepts_input"]
         linux: Link { libs: ["wlroots-0.20", "wayland-server", "wayland-client", "xkbcommon", "input", "vulkan", "pixman-1", "EGL", "GLESv2"] }
     }
 }

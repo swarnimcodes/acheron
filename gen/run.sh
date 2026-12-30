@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 wayland-scanner server-header protocols/wlr-layer-shell-unstable-v1.xml "$out/wlr-layer-shell-unstable-v1-protocol.h"
+wayland-scanner server-header protocols/wlr-output-power-management-unstable-v1.xml "$out/wlr-output-power-management-unstable-v1-protocol.h"
 for name in stable/xdg-shell/xdg-shell; do
 	wayland-scanner server-header "/usr/share/wayland-protocols/$name.xml" "$out/$(basename "$name")-protocol.h"
 done

@@ -26,6 +26,7 @@ no code change.
 | `bench/` | the benchmark; `server/bench.blood` records the frames for it |
 | `config/` | loading the config and putting it into effect |
 | `policy/` | pure: the window model and config parsing |
+| `ipc/` | the command socket: its protocol (pure), the server and `acheron msg` |
 | `sys/`, `gen/` | C declarations and generated layouts, and what generates them |
 
 ## Design
@@ -37,7 +38,8 @@ no code change.
 - **A record outlives its object.** `retire` removes listeners (wlroots asserts they are gone)
   and marks it dead; the main loop frees it. Check `R_ALIVE` before touching `R_PTR`.
 - **X11 windows are views** with `R_X11` set; `windows/views.blood` is where they differ.
-- **`policy/` is pure**: no wlroots, no I/O. This is what a window manager replaces.
+- **`policy/` is pure**: no wlroots, no I/O. It is the window manager; `ipc/protocol.blood`, the
+  command socket's words, is pure too.
 - **We draw the scene ourselves.** `render/frame.blood` turns it into shapes and damage,
   `render/visible.blood` into the pieces that can be seen, and `render/gl.blood` (default) or
   `render/paint.blood` (Vulkan) draws them. wlroots' renderer is the fallback, frame by frame.

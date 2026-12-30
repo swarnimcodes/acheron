@@ -13,7 +13,10 @@ fn load_settings(path: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys
     if std.sys.Fs.exists(path) ?? false {
         text = std.sys.Fs.read_text(path) ?? ""
     }
-    let (settings, bad) = parse_settings(text)
+    // What a shell that starts acheron wants by default, beneath the user's choices.
+    let session = ""
+    if std.sys.Env.var_non_empty("ACHERON_DEFAULTS") is .Some(file) { session = std.sys.Fs.read_text(file) ?? "" }
+    let (settings, bad) = parse_layered(session, text)
     for line in bad {
         std.sys.Stdio.eprintln("acheron: $path:$line: not understood, skipped")
     }
@@ -71,6 +74,8 @@ fn write_settings(server: u64, s: Settings) needs { Libc, Xk, std.Unsafe, std.sy
     set_u64(server + S_GENERATION, get_u64(server + S_GENERATION) + 1)
     set_u64(server + S_TAP, if s.tap { 1u64 } else { 0 })
     set_u64(server + S_NATURAL, if s.natural_scroll { 1u64 } else { 0 })
+    set_u64(server + S_MOUSE_NATURAL, if s.mouse_natural_scroll { 1u64 } else { 0 })
+    set_u64(server + S_FOLLOW, if s.follow_pointer { 1u64 } else { 0 })
     set_u64(server + S_REPEAT_RATE, s.repeat_rate.to_u32().to_u64())
     set_u64(server + S_REPEAT_DELAY, s.repeat_delay.to_u32().to_u64())
     keep_name(server, S_XKB_LAYOUT, s.keyboard_layout)

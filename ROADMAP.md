@@ -1,4 +1,47 @@
-# Roadmap: faster, smoother and lighter than the others
+# Roadmap
+
+## Now: everything phlegethon does, on acheron
+
+acheron is the compositor and window manager. phlegethon becomes the shell on top of it: bar,
+launcher, notifications, tray and dropdowns, each its own process. Nothing is kept for
+compatibility with river or with earlier configs.
+
+### 1. Window management
+- [x] Layouts `bsp`, `tall`, `monocle`, `scrolling`, chosen per workspace
+- [x] Focus and move by direction; previous workspace; split and gap keys
+- [x] Focus follows the pointer
+- [x] Float rules; password prompts float
+- [x] Workspaces assigned to monitors; monitor mode, position and scale in the config
+- [x] Keys without a modifier (volume, brightness, Print); phlegethon's default keys
+- [x] Separate touchpad and mouse settings
+
+### 2. For the shell
+- [x] A command socket: state, events, commands, live settings
+- [x] Window titles and application ids
+- [x] A session's own defaults beneath the user's config (`ACHERON_DEFAULTS`)
+
+### 3. The shell (in phlegethon)
+- [x] Bar as its own layer-shell process, fed by the socket
+- [x] Volume and brightness popup
+- [x] Launcher, dropdowns, notifications and click-to-focus on acheron
+- [ ] Tray on acheron: built and shown by the bar, not yet tried with an application
+- [x] One theme for shell and borders
+
+### 4. A session
+- [x] Session entry and `phlegethon --session`; the display handed to system services
+- [x] Screen off when idle (`wlr-output-power-management`)
+- [x] Night light: gamma ramps applied to the screen under our renderer
+
+### 5. To check on the real screen
+- [ ] A whole session from a TTY and from the login screen
+- [ ] Night light (`wlsunset`): a hidden display has no gamma table to test against
+- [ ] Screen off and on (`swayidle` with `wlopm`)
+- [ ] Two real monitors, and unplugging one
+
+# Later: faster, smoother and lighter than the others
+
+- Standard workspace and window-list protocols (`ext-workspace`, foreign toplevel), for other
+  bars and docks
 
 The bar: on every `bench/run.py` scene, no more CPU, GPU time, memory or power than the best of
 river (with phlegethon), wlroots' GLES2 renderer and wlroots' Vulkan renderer, with no more
