@@ -1,0 +1,171 @@
+/// Late drawing. A screen that keeps time with its refresh asks for a frame just after each one;
+/// drawn then, whatever a window draws next waits a whole refresh to be seen. So windows are
+/// told to draw at once, and the screen is drawn shortly before the next refresh instead.
+///
+/// The margin left for drawing grows when a frame misses its refresh and shrinks again while
+/// none do. `ACHERON_LATE=off` draws at once, as before.
+namespace acheron
+
+// What `ACHERON_LATE` chose, at `S_LATE`.
+const LATE_AUTO: u64 = 0
+const LATE_OFF: u64 = 1
+/// For testing on a screen that reports no refresh times.
+const LATE_FORCE: u64 = 2
+
+const MARGIN_START: u64 = 5000000
+const MARGIN_FLOOR: u64 = 2500000
+const MARGIN_STEP_UP: u64 = 1500000
+const MARGIN_STEP_DOWN: u64 = 250000
+/// Frames on time before the margin shrinks a step.
+const GOOD_RUN: u64 = 120
+/// The margin stops this far short of a whole refresh. Only frames that were put off count
+/// towards shrinking it, so it must never grow to where none are.
+const MARGIN_HEADROOM: u64 = 3000000
+/// `WLR_OUTPUT_PRESENT_VSYNC`.
+const PRESENT_VSYNC: u32 = 1
+
+/// Whole milliseconds to wait at `now` so as to draw `margin` before the next refresh, given
+/// that one happened at `shown`. All but the answer are nanoseconds. Zero draws at once.
+fn late_wait_ms(shown: u64, period: u64, margin: u64, now: u64) -> u64 {
+    if shown == 0 || period == 0 || shown > now + period { return 0 }
+    let next = next_refresh(shown, period, now)
+    if next < now + margin { return 0 }
+    // The timer counts in milliseconds; rounding down only draws a little early.
+    (next - margin - now) / 1000000
+}
+
+/// The first refresh after `now`. The kernel stamps a refresh with when the screen starts to
+/// be painted, which is a little after it says so: `shown` can be just ahead of `now`.
+fn next_refresh(shown: u64, period: u64, now: u64) -> u64 {
+    if now < shown { return shown + period }
+    shown + ((now - shown) / period + 1) * period
+}
+
+/// The margin and the run of frames on time, after one more frame.
+fn late_margin(margin: u64, good: u64, missed: bool, period: u64) -> (u64, u64) {
+    let most = if period > MARGIN_HEADROOM + MARGIN_FLOOR { period - MARGIN_HEADROOM } else { MARGIN_FLOOR }
+    if missed { return (std.num.min(margin + MARGIN_STEP_UP, most), 0) }
+    if good + 1 < GOOD_RUN { return (margin, good + 1) }
+    (std.num.max(margin, MARGIN_FLOOR + MARGIN_STEP_DOWN) - MARGIN_STEP_DOWN, 0)
+}
+
+fn refresh_period(server: u64, output: u64) -> u64 needs { std.Unsafe } {
+    let millihertz = get_i32(output + OUTPUT_REFRESH)
+    // Zero where there is no real screen; forced, 60 Hz is assumed there.
+    if millihertz <= 0 { return if get_u64(server + S_LATE) == LATE_FORCE { 16666667u64 } else { 0 } }
+    1000000000000 / millihertz.to_u32().to_u64()
+}
+
+/// Notes when the screen last refreshed, and whether a late frame made it.
+fn pace_present(server: u64, record: u64, event: u64) needs { std.Unsafe } {
+    let stats = get_u64(record + R_DATA)
+    if get_u8(event + PRESENT_PRESENTED) == 0 { return }
+    let timed = get_u32(event + PRESENT_FLAGS) & PRESENT_VSYNC != 0 || get_u64(server + S_LATE) == LATE_FORCE
+    let shown = if timed { timespec_ns(event + PRESENT_WHEN) } else { 0 }
+    set_u64(stats + ST_SHOWN, shown)
+    let target = get_u64(stats + ST_TARGET)
+    // Only the frame that was put off says whether putting off worked.
+    if target == 0 || shown == 0 || get_u32(event + PRESENT_COMMIT_SEQ).to_u64() != get_u64(stats + ST_SEQ) { return }
+    set_u64(stats + ST_TARGET, 0)
+    let period = refresh_period(server, get_u64(record + R_PTR))
+    let (margin, good) = late_margin(get_u64(stats + ST_MARGIN), get_u64(stats + ST_GOOD), shown > target + period / 2, period)
+    set_u64(stats + ST_MARGIN, margin)
+    set_u64(stats + ST_GOOD, good)
+}
+
+/// Puts the frame off if there is time to. False if it should be drawn now.
+fn put_off(server: u64, record: u64, scene_output: u64) -> bool needs { Libc, Wl, Wlr, std.Unsafe } {
+    let stats = get_u64(record + R_DATA)
+    if get_u64(server + S_LATE) == LATE_OFF || !Wlr.scene_output_needs_frame(scene_output) { return false }
+    if get_u64(stats + ST_MARGIN) == 0 { set_u64(stats + ST_MARGIN, MARGIN_START) }
+    let shown = get_u64(stats + ST_SHOWN)
+    let period = refresh_period(server, get_u64(record + R_PTR))
+    let now = now_ns(server, CLOCK_MONOTONIC)
+    let wait = late_wait_ms(shown, period, get_u64(stats + ST_MARGIN), now)
+    if wait == 0 { return false }
+    if get_u64(stats + ST_TIMER) == 0 {
+        let events = Wl.display_get_event_loop(get_u64(server + S_DISPLAY))
+        set_u64(stats + ST_TIMER, Wl.event_loop_add_timer(events, Libc.on_late_timer_address().raw(), record))
+    }
+    let _ = Wl.event_source_timer_update(get_u64(stats + ST_TIMER), wait.to_u32().to_i32())
+    set_u64(stats + ST_ARMED, 1)
+    set_u64(stats + ST_TARGET, next_refresh(shown, period, now))
+    true
+}
+
+fn stop_pacing(record: u64) needs { Wl, std.Unsafe } {
+    let stats = get_u64(record + R_DATA)
+    for timer in [ST_TIMER, ST_TELL_TIMER] {
+        if get_u64(stats + timer) == 0 { continue }
+        let _ = Wl.event_source_remove(get_u64(stats + timer))
+        set_u64(stats + timer, 0)
+    }
+}
+
+/// Tells windows to draw, once for each refresh. A second telling would have them draw two
+/// frames for one, and the first would never be seen.
+fn tell_windows(server: u64, record: u64, scene_output: u64) needs { Libc, Wl, Wlr, std.Unsafe } {
+    let stats = get_u64(record + R_DATA)
+    let output = get_u64(record + R_PTR)
+    let shown = get_u64(stats + ST_SHOWN)
+    let period = refresh_period(server, output)
+    if get_u64(server + S_LATE) == LATE_OFF || shown == 0 || period == 0 {
+        frame_done(server, scene_output)
+        return
+    }
+    let now = now_ns(server, CLOCK_MONOTONIC)
+    let next = next_refresh(shown, period, now)
+    if get_u64(stats + ST_TOLD) != next {
+        set_u64(stats + ST_TOLD, next)
+        frame_done(server, scene_output)
+        return
+    }
+    // A frame on its way brings another turn after it, and so does one put off. With neither,
+    // a window that asked again would wait for ever.
+    if get_u8(output + OUTPUT_FRAME_PENDING) != 0 || get_u64(stats + ST_ARMED) != 0 { return }
+    if get_u64(stats + ST_TELL_TIMER) == 0 {
+        let events = Wl.display_get_event_loop(get_u64(server + S_DISPLAY))
+        set_u64(stats + ST_TELL_TIMER, Wl.event_loop_add_timer(events, Libc.on_tell_timer_address().raw(), record))
+    }
+    let _ = Wl.event_source_timer_update(get_u64(stats + ST_TELL_TIMER), ((next - now) / 1000000 + 1).to_u32().to_i32())
+}
+
+@c_fn("ac_on_tell")
+fn on_tell_timer(record: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Libc, Wl, Wlr } {
+            let scene_output = get_u64(record + R_EXTRA)
+            if get_u64(record + R_ALIVE) == 1 && scene_output != 0 { tell_windows(get_u64(record + R_SERVER), record, scene_output) }
+        }
+    }
+    0
+}
+
+@c_fn("ac_on_late")
+fn on_late_timer(record: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Libc, Vk, Wl, Wlr } { draw_late(record) }
+    }
+    0
+}
+
+/// The time to draw a frame that was put off has come.
+fn draw_late(record: u64) needs { Libc, Vk, Wl, Wlr, std.Unsafe } {
+    let stats = get_u64(record + R_DATA)
+    set_u64(stats + ST_ARMED, 0)
+    let scene_output = get_u64(record + R_EXTRA)
+    if get_u64(record + R_ALIVE) != 1 || scene_output == 0 { return }
+    let server = get_u64(record + R_SERVER)
+    let output = get_u64(record + R_PTR)
+    let before = get_u32(output + OUTPUT_COMMIT_SEQ)
+    let drawn = draw_screen(server, record, scene_output)
+    let after = get_u32(output + OUTPUT_COMMIT_SEQ)
+    if after == before {
+        // Nothing was sent, so no refresh follows to judge by.
+        set_u64(stats + ST_TARGET, 0)
+    } else {
+        set_u64(stats + ST_SEQ, after.to_u64())
+    }
+    // With nothing left to draw, anyone waiting to be told must be now.
+    if !drawn { tell_windows(server, record, scene_output) }
+}

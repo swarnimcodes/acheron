@@ -5,16 +5,16 @@ fn fail_start(what: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("acheron: cannot create the $what")
 }
 
-/// Vulkan if the machine can, else whatever wlroots would choose. `WLR_RENDERER`, when set,
-/// decides instead.
+/// OpenGL ES unless `WLR_RENDERER` names another: on the hardware measured, it takes half the
+/// GPU time of Vulkan for the same frames (`ROADMAP.md`).
 fn create_renderer(backend: u64) -> u64 needs { Libc, Wlr, std.Unsafe, std.sys.Stdio } {
     if Libc.getenv(c"WLR_RENDERER") != 0 { return Wlr.renderer_autocreate(backend) }
-    let _ = Libc.setenv(c"WLR_RENDERER", c"vulkan", 1)
+    let _ = Libc.setenv(c"WLR_RENDERER", c"gles2", 1)
     let renderer = Wlr.renderer_autocreate(backend)
     // Programs started from here must not inherit the choice.
     let _ = Libc.unsetenv(c"WLR_RENDERER")
     if renderer != 0 { return renderer }
-    std.sys.Stdio.eprintln("acheron: Vulkan would not start, trying the other renderers")
+    std.sys.Stdio.eprintln("acheron: OpenGL ES would not start, trying the other renderers")
     Wlr.renderer_autocreate(backend)
 }
 
@@ -37,9 +37,12 @@ fn set_up() -> u64 needs { Libc, Wl, Wlr, std.Unsafe, std.sys.Stdio, Vk } {
         fail_start("renderer")
         return 0
     }
+    set_u64(server + S_REGIONS, new_regions())
     // `ACHERON_SCENE=wlroots` leaves the drawing to wlroots.
     if Libc.getenv(c"ACHERON_SCENE") == 0 {
         set_u64(server + S_VK, renderer_init(renderer))
+        set_u64(server + S_GL, gl_init(server, renderer))
+        if get_u64(server + S_GL) == 0 && Wlr.renderer_is_gles2(renderer) { std.sys.Stdio.eprintln("acheron: our renderer would not start, so wlroots draws") }
         if get_u64(server + S_VK) == 0 && Wlr.renderer_is_vk(renderer) { std.sys.Stdio.eprintln("acheron: our renderer would not start, so wlroots draws") }
     }
     let drawing = if Wlr.renderer_is_vk(renderer) { "Vulkan" } else if Wlr.renderer_is_gles2(renderer) { "OpenGL ES" } else { "the CPU" }

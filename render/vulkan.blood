@@ -21,8 +21,12 @@ const V_TARGETS: u64 = 112
 const V_ARENA: u64 = 120
 /// The shape being drawn, as the shaders take it.
 const V_PUSH: u64 = 128
-const V_SIZE: u64 = 136
+const V_SIZE: u64 = 160
+/// After the two pipelines that mix with what is below come two that replace it.
+const PLAIN: u64 = 48
 const ARENA_SIZE: u64 = 4096
+/// VK_ATTACHMENT_LOAD_OP_LOAD
+const LOAD_KEEP: u32 = 0
 const PUSH_SIZE: u64 = 88
 
 fn vk_zero(at: u64, size: u64) needs { Libc } {
@@ -62,7 +66,7 @@ fn shader_module(vk: u64, hex: str) -> u64 needs { Libc, Vk, std.Unsafe } {
 }
 
 /// A pipeline drawing one quad with premultiplied blending.
-fn pipeline(vk: u64, vertex: u64, fragment: u64) -> u64 needs { Libc, Vk, std.Unsafe } {
+fn pipeline(vk: u64, vertex: u64, fragment: u64, blends: bool) -> u64 needs { Libc, Vk, std.Unsafe } {
     let arena = get_u64(vk + V_ARENA)
     vk_zero(arena, ARENA_SIZE)
     let stages = arena + 512
@@ -91,7 +95,7 @@ fn pipeline(vk: u64, vertex: u64, fragment: u64) -> u64 needs { Libc, Vk, std.Un
     set_u32(multisample, ST_MULTISAMPLE)
     set_u32(multisample + MULTISAMPLE_SAMPLES, 1)
     let attachment = arena + 1200
-    set_u32(attachment + BLEND_ENABLE, 1)
+    set_u32(attachment + BLEND_ENABLE, if blends { 1 } else { 0 })
     set_u32(attachment + BLEND_SRC_COLOR, BLEND_ONE)
     set_u32(attachment + BLEND_DST_COLOR, BLEND_ONE_MINUS_SRC_ALPHA)
     set_u32(attachment + BLEND_SRC_ALPHA, BLEND_ONE)
@@ -196,11 +200,11 @@ fn renderer_init(renderer: u64) -> u64 needs { Libc, Vk, Wlr, std.Unsafe } {
     vk_zero(attachment, 512)
     set_u32(attachment + ATTACHMENT_FORMAT, FORMAT_BGRA)
     set_u32(attachment + ATTACHMENT_SAMPLES, 1)
-    set_u32(attachment + ATTACHMENT_LOAD, LOAD_CLEAR)
+    set_u32(attachment + ATTACHMENT_LOAD, LOAD_KEEP)
     set_u32(attachment + ATTACHMENT_STORE, STORE_STORE)
     set_u32(attachment + ATTACHMENT_STENCIL_LOAD, LOAD_DONT_CARE)
     set_u32(attachment + ATTACHMENT_STENCIL_STORE, STORE_DONT_CARE)
-    set_u32(attachment + ATTACHMENT_INITIAL, LAYOUT_UNDEFINED)
+    set_u32(attachment + ATTACHMENT_INITIAL, LAYOUT_GENERAL)
     set_u32(attachment + ATTACHMENT_FINAL, LAYOUT_GENERAL)
     let reference = arena + 640
     set_u32(reference + REFERENCE_LAYOUT, LAYOUT_COLOR)
@@ -220,8 +224,11 @@ fn renderer_init(renderer: u64) -> u64 needs { Libc, Vk, Wlr, std.Unsafe } {
     let solid = shader_module(vk, SHADER_SOLID)
     let textured = shader_module(vk, SHADER_TEXTURED)
     if vertex == 0 || solid == 0 || textured == 0 { return 0 }
-    set_u64(vk + V_SOLID, pipeline(vk, vertex, solid))
-    set_u64(vk + V_TEXTURED, pipeline(vk, vertex, textured))
+    set_u64(vk + V_SOLID, pipeline(vk, vertex, solid, true))
+    set_u64(vk + V_TEXTURED, pipeline(vk, vertex, textured, true))
+    set_u64(vk + V_SOLID + PLAIN, pipeline(vk, vertex, solid, false))
+    set_u64(vk + V_TEXTURED + PLAIN, pipeline(vk, vertex, textured, false))
+    if get_u64(vk + V_SOLID + PLAIN) == 0 || get_u64(vk + V_TEXTURED + PLAIN) == 0 { return 0 }
     if get_u64(vk + V_SOLID) == 0 || get_u64(vk + V_TEXTURED) == 0 { return 0 }
     vk
 }

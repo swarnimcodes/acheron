@@ -1,0 +1,51 @@
+/// One record for each frame, for `bench/run.py`: kept in memory while acheron runs and written
+/// out when it ends, so that measuring does not add work to what is measured. Nothing is
+/// recorded unless `ACHERON_BENCH` names the file.
+namespace acheron
+
+// The block at `S_BENCH`: how many rows there are, then the rows.
+const BENCH_ROWS: u64 = 8
+/// When the frame was handed over and when it was on screen (zero if it never was), the time
+/// taken to draw it, how much of that was waiting, who drew it, the screen's refresh rate, the
+/// margin it was drawn with if it was put off (zero if not), and the late frames on time so far.
+const BENCH_ROW: u64 = 64
+/// Far more than a run produces. The memory is only touched as it fills.
+const BENCH_CAPACITY: u64 = 200000
+
+fn start_bench(server: u64) needs { Libc, std.Unsafe } {
+    set_u64(server + S_BENCH, alloc(BENCH_ROWS + BENCH_CAPACITY * BENCH_ROW))
+}
+
+fn bench_frame(server: u64, committed: u64, shown: u64, draw: u64, wait: u64, ours: u64, millihertz: u64, margin: u64, good: u64) needs { std.Unsafe } {
+    let block = get_u64(server + S_BENCH)
+    let n = get_u64(block)
+    if n >= BENCH_CAPACITY { return }
+    let at = block + BENCH_ROWS + n * BENCH_ROW
+    for (i, value) in [(0u64, committed), (1, shown), (2, draw), (3, wait), (4, ours), (5, millihertz), (6, margin), (7, good)] {
+        set_u64(at + i * 8, value)
+    }
+    set_u64(block, n + 1)
+}
+
+/// The rows as CSV.
+fn write_bench(server: u64, path: str) needs { std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+    let block = get_u64(server + S_BENCH)
+    let text = std.bytes.Bytes.new()
+    push_text(mut text, "committed_ns,shown_ns,draw_ns,wait_ns,ours,millihertz,margin_ns,good\n")
+    for row in 0..get_u64(block) {
+        let at = block + BENCH_ROWS + row * BENCH_ROW
+        push_text(mut text, "${get_u64(at)},${get_u64(at + 8)},${get_u64(at + 16)},${get_u64(at + 24)},${get_u64(at + 32)},${get_u64(at + 40)},${get_u64(at + 48)},${get_u64(at + 56)}\n")
+    }
+    let out = text.to_str() ?? ""
+    try {
+        std.sys.write_text(path, out)?
+    } catch {
+        std.sys.IoError => std.sys.Stdio.eprintln("acheron: cannot write the benchmark to $path"),
+    }
+}
+
+fn push_text(mut to: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        to.push_byte(s.byte(i))
+    }
+}

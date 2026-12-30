@@ -198,6 +198,8 @@ int main(void) {
 
 	O(PASS_BEGIN_PASS, VkRenderPassBeginInfo, renderPass);
 	O(PASS_BEGIN_FRAMEBUFFER, VkRenderPassBeginInfo, framebuffer);
+	O(PASS_BEGIN_X, VkRenderPassBeginInfo, renderArea.offset.x);
+	O(PASS_BEGIN_Y, VkRenderPassBeginInfo, renderArea.offset.y);
 	O(PASS_BEGIN_WIDTH, VkRenderPassBeginInfo, renderArea.extent.width);
 	O(PASS_BEGIN_HEIGHT, VkRenderPassBeginInfo, renderArea.extent.height);
 	O(PASS_BEGIN_CLEAR_COUNT, VkRenderPassBeginInfo, clearValueCount);

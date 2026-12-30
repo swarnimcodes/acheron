@@ -166,6 +166,7 @@ fn on_button(server: u64, event: u64) needs { Libc, Wlr, std.Unsafe } {
     if state != PRESSED {
         if get_u64(server + S_GRAB_MODE) != GRAB_NONE {
             set_u64(server + S_GRAB_MODE, GRAB_NONE)
+            push_event(server, Event { kind: E_GRAB_END, record: get_u64(server + S_GRAB_RECORD) })
             pointer_moved(server, time)
             return
         }

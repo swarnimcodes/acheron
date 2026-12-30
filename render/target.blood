@@ -8,7 +8,9 @@ const TG_MEMORY: u64 = 16
 const TG_VIEW: u64 = 24
 const TG_FRAMEBUFFER: u64 = 32
 const TG_NEXT: u64 = 40
-const TG_SIZE: u64 = 48
+/// Not yet drawn into by us, so it holds nothing to keep.
+const TG_FRESH: u64 = 48
+const TG_SIZE: u64 = 56
 const DRM_XRGB8888: u32 = 0x34325258
 const DRM_ARGB8888: u32 = 0x34325241
 
@@ -25,7 +27,8 @@ fn free_target(vk: u64, target: u64) needs { Libc, Vk, std.Unsafe } {
 fn drop_target(server: u64, record: u64) needs { Libc, Vk, Wl, std.Unsafe } {
     let vk = get_u64(server + S_VK)
     let target = get_u64(record + R_DATA)
-    let link = vk + V_TARGETS
+    // wlroots owns OpenGL's framebuffer: only our note of it is dropped.
+    let link = if vk != 0 { vk + V_TARGETS } else { server + S_FRAMEBUFFERS }
     while get_u64(link) != 0 {
         if get_u64(link) == target {
             set_u64(link, get_u64(target + TG_NEXT))
@@ -33,7 +36,7 @@ fn drop_target(server: u64, record: u64) needs { Libc, Vk, Wl, std.Unsafe } {
         }
         link = get_u64(link) + TG_NEXT
     }
-    free_target(vk, target)
+    if vk != 0 { free_target(vk, target) } else { Libc.free(target) }
     retire(record)
 }
 
@@ -124,6 +127,27 @@ fn memory_type(vk: u64, allowed: u32) -> u32 needs { Libc, Vk, std.Unsafe } {
     chosen
 }
 
+/// The OpenGL framebuffer that draws into `buffer`, asked of wlroots the first time it is
+/// seen, or zero. It goes into the same list as Vulkan's targets, in the image's place.
+fn framebuffer_for(server: u64, buffer: u64) -> u32 needs { Libc, Wlr, std.Unsafe, Wl } {
+    let known = get_u64(server + S_FRAMEBUFFERS)
+    while known != 0 {
+        if get_u64(known + TG_BUFFER) == buffer { return get_u32(known + TG_IMAGE) }
+        known = get_u64(known + TG_NEXT)
+    }
+    let framebuffer = Wlr.gles2_buffer_fbo(get_u64(server + S_RENDERER), buffer)
+    if framebuffer == 0 { return 0 }
+    let target = alloc(TG_SIZE)
+    set_u64(target + TG_BUFFER, buffer)
+    set_u64(target + TG_IMAGE, framebuffer.to_u64())
+    set_u64(target + TG_NEXT, get_u64(server + S_FRAMEBUFFERS))
+    set_u64(server + S_FRAMEBUFFERS, target)
+    let record = new_record(server, KIND_SERVER, buffer)
+    set_u64(record + R_DATA, target)
+    listen(record, buffer + BUFFER_EV_DESTROY, T_TARGET_GONE)
+    framebuffer
+}
+
 /// What draws into `buffer`, made the first time the buffer is seen. Zero if it cannot be.
 fn target_for(server: u64, vk: u64, buffer: u64) -> u64 needs { Libc, Vk, Wl, Wlr, std.Unsafe } {
     let target = get_u64(vk + V_TARGETS)
@@ -145,6 +169,7 @@ fn target_for(server: u64, vk: u64, buffer: u64) -> u64 needs { Libc, Vk, Wl, Wl
     let out = get_u64(vk + V_ARENA) + 3584
     target = alloc(TG_SIZE)
     set_u64(target + TG_BUFFER, buffer)
+    set_u64(target + TG_FRESH, 1)
     let image = import_image(vk, attribs)
     set_u64(target + TG_IMAGE, image)
     if image == 0 {

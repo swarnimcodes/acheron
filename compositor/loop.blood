@@ -82,7 +82,14 @@ fn Compositor.focus_keyboard(mut c: Compositor) needs { Wlr, std.Unsafe } {
 }
 
 /// Makes the scene and the clients match the model. Clients are only told what changed.
+/// Tells the model where the mouse has put the window it holds or held: it moves the window
+/// itself, and arranging would otherwise send it back to where the drag began.
+fn Compositor.keep_dragged(mut c: Compositor, record: u64) needs { std.Unsafe } {
+    if get_u64(record + R_ALIVE) == 1 { c.model.float_at(record, get_box(record + R_BOX)) }
+}
+
 fn Compositor.apply(mut c: Compositor) needs { Libc, Wlr, std.Unsafe } {
+    if get_u64(c.server + S_GRAB_MODE) != GRAB_NONE { c.keep_dragged(get_u64(c.server + S_GRAB_RECORD)) }
     let places = c.model.arrange(c.settings.border)
     let focused = c.model.focused() ?? 0
     for p in places {
@@ -290,6 +297,8 @@ fn Compositor.handle(mut c: Compositor, e: Event) -> bool needs { Li, Libc, Wlr,
         if get_u64(e.record + R_MAPPED) == 0 { return false }
         c.model.float_at(e.record, get_box(e.record + R_BOX))
         begin_grab(c.server, e.record, e.a, e.b.to_u32())
+    } else if e.kind == E_GRAB_END {
+        c.keep_dragged(e.record)
     } else if e.kind == E_OUTPUT_NEW {
         c.outputs.push(e.record)
         c.arrange_layers()

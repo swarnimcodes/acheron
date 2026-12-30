@@ -20,7 +20,28 @@ const ST_CPU: u64 = 72
 const ST_OWN: u64 = 80
 /// Set when the last frame was drawn by our renderer.
 const ST_OURS: u64 = 88
-const STATS_SIZE: u64 = 96
+/// What the frame in flight took, kept until it is on screen.
+const ST_LAST_DRAW: u64 = 96
+const ST_LAST_WAIT: u64 = 104
+/// The rounded borders last painted on the screen (`render/rings.blood`).
+const ST_RINGS: u64 = 112
+/// The `S_GENERATION` the screen was last painted at.
+const ST_GENERATION: u64 = 120
+/// For late drawing (`render/pace.blood`): when the screen last refreshed, the margin left for
+/// drawing, the timer and whether it is running, the refresh a late frame aims at, and how many
+/// have made theirs.
+const ST_SHOWN: u64 = 128
+const ST_MARGIN: u64 = 136
+const ST_TIMER: u64 = 144
+const ST_ARMED: u64 = 152
+const ST_TARGET: u64 = 160
+const ST_GOOD: u64 = 168
+/// The number of the commit that a late frame was sent with.
+const ST_SEQ: u64 = 176
+/// The refresh windows were last told to draw for, and the timer that tells them of the next.
+const ST_TOLD: u64 = 184
+const ST_TELL_TIMER: u64 = 192
+const STATS_SIZE: u64 = 200
 const CLOCK_MONOTONIC: i32 = 1
 const CLOCK_PROCESS_CPUTIME: i32 = 2
 /// Five by seven dots. Each character is seven rows, one base-32 digit each, top first.
@@ -60,20 +81,31 @@ fn timed_commit(server: u64, record: u64, scene_output: u64) needs { Libc, Wlr, 
         let _ = commit_output(server, record, scene_output)
         return
     }
+    set_u64(server + S_WAIT, 0)
     let before = now_ns(server, CLOCK_MONOTONIC)
     if !commit_output(server, record, scene_output) { return }
     let after = now_ns(server, CLOCK_MONOTONIC)
     let took = after - before
+    set_u64(stats + ST_LAST_DRAW, took)
+    set_u64(stats + ST_LAST_WAIT, get_u64(server + S_WAIT))
     set_u64(stats + ST_DRAW_SUM, get_u64(stats + ST_DRAW_SUM) + took)
     set_u64(stats + ST_DRAW_MAX, std.num.max(get_u64(stats + ST_DRAW_MAX), took))
     set_u64(stats + ST_COMMITTED, after)
 }
 
-/// A frame reached the screen.
-fn on_present(record: u64, event: u64) needs { std.Unsafe } {
+/// A frame reached the screen, or was dropped on the way.
+fn on_present(server: u64, record: u64, event: u64) needs { std.Unsafe } {
     let stats = get_u64(record + R_DATA)
     let committed = get_u64(stats + ST_COMMITTED)
-    if committed == 0 || get_u8(event + PRESENT_PRESENTED) == 0 { return }
+    if committed == 0 { return }
+    let presented = get_u8(event + PRESENT_PRESENTED) != 0
+    if get_u64(server + S_BENCH) != 0 {
+        let at = if presented { timespec_ns(event + PRESENT_WHEN) } else { 0 }
+        let millihertz = get_i32(get_u64(record + R_PTR) + OUTPUT_REFRESH).to_u32().to_u64()
+        let margin = if get_u64(stats + ST_TARGET) != 0 { get_u64(stats + ST_MARGIN) } else { 0 }
+        bench_frame(server, committed, at, get_u64(stats + ST_LAST_DRAW), get_u64(stats + ST_LAST_WAIT), get_u64(stats + ST_OURS), millihertz, margin, get_u64(stats + ST_GOOD))
+    }
+    if !presented { return }
     set_u64(stats + ST_COMMITTED, 0)
     set_u64(stats + ST_FRAMES, get_u64(stats + ST_FRAMES) + 1)
     let shown = timespec_ns(event + PRESENT_WHEN)

@@ -68,6 +68,7 @@ fn write_settings(server: u64, s: Settings) needs { Libc, Xk, std.Unsafe, std.sy
     set_u32(server + S_MOD, s.modifier)
     set_u64(server + S_BORDER, s.border.to_u32().to_u64())
     set_u64(server + S_RADIUS, s.radius.to_u32().to_u64())
+    set_u64(server + S_GENERATION, get_u64(server + S_GENERATION) + 1)
     set_u64(server + S_TAP, if s.tap { 1u64 } else { 0 })
     set_u64(server + S_NATURAL, if s.natural_scroll { 1u64 } else { 0 })
     set_u64(server + S_REPEAT_RATE, s.repeat_rate.to_u32().to_u64())

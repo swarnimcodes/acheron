@@ -86,7 +86,26 @@ pub const S_RADIUS: u64 = 800
 pub const S_DMABUF: u64 = 808
 /// One bit for each `NOTE_*` already said.
 pub const S_NOTED: u64 = 960
-pub const SERVER_SIZE: u64 = 1024
+/// The benchmark's block, or zero; and the time the current frame has spent waiting.
+pub const S_BENCH: u64 = 968
+pub const S_WAIT: u64 = 976
+/// Set by `ACHERON_DAMAGE=off`: repaint everything every time, to compare against.
+pub const S_FULL: u64 = 984
+/// The OpenGL ES renderer's block, or zero; and a count that goes up when everything on the
+/// screens has to be painted again.
+pub const S_GL: u64 = 992
+pub const S_GENERATION: u64 = 1000
+/// The regions worked with while repainting (`render/visible.blood`).
+pub const S_REGIONS: u64 = 1008
+/// OpenGL's framebuffers for the screen buffers (`render/target.blood`).
+pub const S_FRAMEBUFFERS: u64 = 1016
+/// Room for a `wlr_gles2_texture_attribs` and for a `wlr_box`, filled while drawing. `S_SCRATCH`
+/// is too small for anything written past its first 64 bytes.
+pub const S_ATTRIBS: u64 = 1024
+pub const S_BOX: u64 = 1056
+/// What `ACHERON_LATE` chose (`render/pace.blood`).
+pub const S_LATE: u64 = 1088
+pub const SERVER_SIZE: u64 = 1096
 pub const GRAB_NONE: u64 = 0
 pub const GRAB_MOVE: u64 = 1
 pub const GRAB_RESIZE: u64 = 2
@@ -160,6 +179,8 @@ pub const E_RELOAD: u64 = 18
 pub const E_STATS: u64 = 19
 /// Something to say about our renderer: which `NOTE_*`, and a number that goes with it.
 pub const E_RENDER_NOTE: u64 = 20
+/// The mouse let go of the window it was moving or resizing.
+pub const E_GRAB_END: u64 = 21
 const EVENT_SIZE: u64 = 32
 
 fn push_event(server: u64, event: Event) needs { Libc, std.Unsafe } {

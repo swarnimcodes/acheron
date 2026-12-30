@@ -9,12 +9,27 @@ namespace acheron
 /// Draws what changed. wlroots skips the work when nothing did.
 fn on_frame(server: u64, record: u64) needs { Libc, Wlr, std.Unsafe, Vk, Wl } {
     let scene_output = get_u64(record + R_EXTRA)
-    if scene_output == 0 { return }
-    if get_u64(server + S_STATS) != 0 {
+    // A frame put off is drawn when its time comes.
+    if scene_output == 0 || get_u64(get_u64(record + R_DATA) + ST_ARMED) != 0 { return }
+    if !put_off(server, record, scene_output) {
+        let _ = draw_screen(server, record, scene_output)
+    }
+    tell_windows(server, record, scene_output)
+}
+
+/// Draws the screen if anything changed. False if nothing had.
+fn draw_screen(server: u64, record: u64, scene_output: u64) -> bool needs { Libc, Wlr, std.Unsafe, Vk, Wl } {
+    if !Wlr.scene_output_needs_frame(scene_output) { return false }
+    if get_u64(server + S_STATS) != 0 || get_u64(server + S_BENCH) != 0 {
         timed_commit(server, record, scene_output)
     } else {
         let _ = commit_output(server, record, scene_output)
     }
+    true
+}
+
+/// Tells windows that it is time to draw their next frame.
+fn frame_done(server: u64, scene_output: u64) needs { Libc, Wlr, std.Unsafe } {
     let now = server + S_SCRATCH
     // CLOCK_MONOTONIC
     let _ = Libc.clock_gettime(1, now)
@@ -32,6 +47,14 @@ struct Walk {
     scale: f32
 }
 
+/// Whether the surface shows a buffer the client made on the GPU.
+fn is_dmabuf(server: u64, surface: u64) -> bool needs { Wlr, std.Unsafe } {
+    let holder = get_u64(surface + SURFACE_BUFFER)
+    if holder == 0 { return false }
+    let source = get_u64(holder + CLIENT_BUFFER_SOURCE)
+    source != 0 && Wlr.buffer_get_dmabuf(source, server + S_DMABUF)
+}
+
 /// A surface's image is a buffer of the client's own, which it may still be drawing: wait for
 /// it, and answer true.
 fn wait_for_client(server: u64, surface: u64) -> bool needs { Libc, Wlr, std.Unsafe } {
@@ -41,6 +64,7 @@ fn wait_for_client(server: u64, surface: u64) -> bool needs { Libc, Wlr, std.Uns
     if source == 0 { return false }
     let attribs = server + S_DMABUF
     if !Wlr.buffer_get_dmabuf(source, attribs) { return false }
+    let before = now_ns(server, CLOCK_MONOTONIC)
     // struct pollfd: a descriptor, the events asked for, and those found.
     let poll = server + S_SCRATCH + 48
     for i in 0..get_i32(attribs + DMABUF_PLANES).to_u32().to_u64() {
@@ -49,7 +73,22 @@ fn wait_for_client(server: u64, surface: u64) -> bool needs { Libc, Wlr, std.Uns
         set_u32(poll + 4, 1)
         let _ = Libc.poll(poll, 1, 100)
     }
+    set_u64(server + S_WAIT, get_u64(server + S_WAIT) + now_ns(server, CLOCK_MONOTONIC) - before)
     true
+}
+
+/// Whether the client says nothing shows through its surface, whatever its pixels' format.
+fn declared_opaque(surface: u64) -> bool needs { std.Unsafe } {
+    // `pixman_region32_t` is the rectangle around it, then more pieces or null for just the one.
+    let stale = surface + SURFACE_OPAQUE
+    get_u64(stale + 16) == 0 && get_i32(stale) <= 0 && get_i32(stale + 4) <= 0 && get_i32(stale + 8) >= get_i32(surface + SURFACE_WIDTH) && get_i32(stale + 12) >= get_i32(surface + SURFACE_HEIGHT)
+}
+
+fn has_alpha(server: u64, texture: u64) -> bool needs { Wlr, std.Unsafe } {
+    if get_u64(server + S_GL) == 0 { return Wlr.vk_texture_has_alpha(texture) }
+    let attribs = server + S_ATTRIBS
+    Wlr.gles2_texture_attribs(texture, attribs)
+    get_u8(attribs + 8) != 0
 }
 
 fn add_picture(w: Walk, node: u64, x: f32, y: f32, round: Round, mut draws: Vec<Draw>) needs { Libc, Wlr, std.Unsafe } {
@@ -66,7 +105,8 @@ fn add_picture(w: Walk, node: u64, x: f32, y: f32, round: Round, mut draws: Vec<
     }
     if texture == 0 { return }
     if surface != 0 {
-        foreign = wait_for_client(w.server, surface)
+        // OpenGL waits for a client's drawing on the GPU, by the buffer's own fences.
+        foreign = if get_u64(w.server + S_GL) != 0 { is_dmabuf(w.server, surface) } else { wait_for_client(w.server, surface) }
         // Clients pace themselves by being told when their frames are shown.
         Wlr.presentation_textured(surface, w.output)
     }
@@ -94,6 +134,7 @@ fn add_picture(w: Walk, node: u64, x: f32, y: f32, round: Round, mut draws: Vec<
         texture,
         owned: surface == 0,
         foreign,
+        opaque: !has_alpha(w.server, texture) || surface != 0 && declared_opaque(surface),
     })
 }
 
@@ -119,6 +160,7 @@ fn walk(w: Walk, node: u64, x: f32, y: f32, round: Round, mut draws: Vec<Draw>) 
             blue: get_f32(colour + 8),
             alpha: get_f32(colour + 12),
             round: Round {},
+            opaque: get_f32(colour + 12) >= 1.0,
         })
         return
     }
@@ -174,20 +216,101 @@ fn walk(w: Walk, node: u64, x: f32, y: f32, round: Round, mut draws: Vec<Draw>) 
     }
 }
 
-/// Submits an empty pass of wlroots' own on `buffer`, with the software cursor if asked. Any
+/// Whether wlroots has to paint a cursor into the frame: the hardware is not showing it, and
+/// part of where it is gets repainted.
+fn software_cursor(output: u64, areas: Vec<Area>) -> bool needs { std.Unsafe } {
+    let locked = get_i32(output + OUTPUT_CURSOR_LOCKS) > 0
+    let hardware = get_u64(output + OUTPUT_HARDWARE_CURSOR)
+    let head = output + OUTPUT_CURSORS
+    let link = get_u64(head + 8)
+    while link != head {
+        let cursor = link - CURSOR_LINK
+        if get_u8(cursor + CURSOR_ENABLED) != 0 && get_u8(cursor + CURSOR_VISIBLE) != 0 && (locked || cursor != hardware) {
+            let x = get_f64(cursor + OUTPUT_CURSOR_X).to_f32() - get_i32(cursor + OUTPUT_CURSOR_HOTSPOT_X).to_f32()
+            let y = get_f64(cursor + OUTPUT_CURSOR_Y).to_f32() - get_i32(cursor + OUTPUT_CURSOR_HOTSPOT_Y).to_f32()
+            let box = Draw { x: x - 1.0, y: y - 1.0, w: get_u32(cursor + OUTPUT_CURSOR_WIDTH).to_f32() + 2.0, h: get_u32(cursor + OUTPUT_CURSOR_HEIGHT).to_f32() + 2.0, round: Round {} }
+            for a in areas {
+                if touches(box, a) { return true }
+            }
+        }
+        link = get_u64(link + 8)
+    }
+    false
+}
+
+/// Whether one client's buffer is all there is to see. wlroots can give such a buffer to the
+/// screen as it is, which costs nothing to draw.
+fn all_one_window(draws: Vec<Draw>, width: i32, height: i32) -> bool {
+    if draws.is_empty() { return false }
+    let top = draws[draws.len() - 1]
+    top.foreign && top.opaque && top.opacity >= 1.0 && top.round.radius <= 0.0 && top.x <= 0.0 && top.y <= 0.0 && top.x + top.w >= width.to_f32() && top.y + top.h >= height.to_f32()
+}
+
+/// Submits an empty pass of wlroots' own on `buffer`; `cursors` is where to paint the software
+/// cursor, or zero. Any
 /// pass also sends the GPU the window images wlroots has waiting to be uploaded.
-fn wlroots_pass(renderer: u64, output: u64, buffer: u64, cursors: bool) needs { Wlr } {
+fn wlroots_pass(renderer: u64, output: u64, buffer: u64, cursors: u64) needs { Wlr } {
     let pass = Wlr.begin_buffer_pass(renderer, buffer, 0)
     if pass == 0 { return }
-    if cursors { Wlr.add_software_cursors(output, pass, 0) }
+    if cursors != 0 { Wlr.add_software_cursors(output, pass, cursors) }
     let _ = Wlr.render_pass_submit(pass)
+}
+
+/// Repaints what is out of date in `buffer` and commits it.
+fn repaint(server: u64, record: u64, vk: u64, target: u64, buffer: u64, scene_output: u64, output: u64, draws: Vec<Draw>, width: i32, height: i32, modifier: u64) -> bool needs { Libc, Vk, Wl, Wlr, std.Unsafe } {
+    let renderer = get_u64(server + S_RENDERER)
+    let gl = get_u64(server + S_GL)
+    let regions = get_u64(server + S_REGIONS)
+    let stale = regions + REGION_STALE
+    let screen = get_u64(record + R_DATA)
+    if get_u64(screen + ST_RINGS) == 0 { set_u64(screen + ST_RINGS, alloc(RINGS_BYTES)) }
+    if get_u64(screen + ST_GENERATION) != get_u64(server + S_GENERATION) {
+        set_u64(screen + ST_GENERATION, get_u64(server + S_GENERATION))
+        Wlr.damage_ring_add_whole(scene_output + SCENE_OUTPUT_DAMAGE)
+    }
+    track_rings(server, get_u64(screen + ST_RINGS), scene_output + SCENE_OUTPUT_DAMAGE, draws)
+    Wlr.region_clear(stale)
+    Wlr.damage_ring_rotate(scene_output + SCENE_OUTPUT_DAMAGE, buffer, stale)
+    let fresh = target != 0 && get_u64(target + TG_FRESH) != 0
+    if fresh || get_u64(server + S_FULL) != 0 {
+        Wlr.region_fini(stale)
+        set_i32(stale, 0)
+        set_i32(stale + 4, 0)
+        set_i32(stale + 8, width)
+        set_i32(stale + 12, height)
+        set_u64(stale + 16, 0)
+    } else {
+        let _ = Wlr.region_clip(stale, stale, 0, 0, width.to_u32(), height.to_u32())
+    }
+    let areas = areas_of(server, stale)
+    let pieces = visible_pieces(server, regions, draws)
+    // A pass of wlroots' also sends the GPU the window images it has waiting to be uploaded.
+    // Without one that is about to be drawn there is no call for it.
+    // OpenGL uploads as it goes.
+    if gl == 0 && uploads_needed(draws, pieces) { wlroots_pass(renderer, output, buffer, 0) }
+    if target != 0 && get_u64(server + S_FULL) != 0 { set_u64(target + TG_FRESH, 1) }
+    let done = areas.is_empty() || if gl != 0 { gl_paint(server, gl, framebuffer_for(server, buffer), draws, pieces, width, height) } else { paint(server, vk, target, draws, areas, pieces, width, height) }
+    if !done { note(server, NOTE_PAINT, 0) }
+    if done {
+        if software_cursor(output, areas) { wlroots_pass(renderer, output, buffer, stale) }
+        let state = alloc(OUTPUT_STATE_SIZE)
+        Wlr.output_state_init(state)
+        Wlr.output_state_set_buffer(state, buffer)
+        Wlr.output_state_set_damage(state, stale)
+        done = Wlr.output_commit_state(output, state)
+        Wlr.output_state_finish(state)
+        Libc.free(state)
+        note(server, if done { NOTE_DRAWING } else { NOTE_COMMIT }, modifier)
+    }
+    done
 }
 
 /// Draws the screen with our renderer and commits it. False if it has to be left to wlroots.
 fn commit_own(server: u64, record: u64, scene_output: u64) -> bool needs { Libc, Vk, Wl, Wlr, std.Unsafe } {
     let vk = get_u64(server + S_VK)
     let output = get_u64(record + R_PTR)
-    if vk == 0 { return false }
+    let gl = get_u64(server + S_GL)
+    if vk == 0 && gl == 0 { return false }
     if get_u32(output + OUTPUT_TRANSFORM) != 0 {
         note(server, NOTE_TRANSFORM, get_u32(output + OUTPUT_TRANSFORM).to_u64())
         return false
@@ -200,34 +323,24 @@ fn commit_own(server: u64, record: u64, scene_output: u64) -> bool needs { Libc,
         note(server, NOTE_SWAPCHAIN, 0)
         return false
     }
-    let target = target_for(server, vk, buffer)
+    // Vulkan has its own view of each screen buffer; OpenGL gets one from wlroots.
+    let target = if vk != 0 { target_for(server, vk, buffer) } else { 0 }
     let done = false
-    if target != 0 {
-        let renderer = get_u64(server + S_RENDERER)
+    if target != 0 || gl != 0 {
         let w = Walk { server, output, left: get_i32(scene_output + SCENE_OUTPUT_X), top: get_i32(scene_output + SCENE_OUTPUT_Y), scale: get_f32(output + OUTPUT_SCALE) }
         let draws: Vec<Draw> = []
-        walk(w, get_u64(server + S_SCENE) + SCENE_TREE + TREE_NODE, -w.left.to_f32(), -w.top.to_f32(), Round {}, mut draws)
-        wlroots_pass(renderer, output, buffer, false)
+        // Opaque black lies under everything.
         let attribs = server + S_DMABUF
         let _ = Wlr.buffer_get_dmabuf(buffer, attribs)
-        done = paint(vk, target, draws, get_i32(attribs + DMABUF_WIDTH), get_i32(attribs + DMABUF_HEIGHT))
+        let (width, height) = (get_i32(attribs + DMABUF_WIDTH), get_i32(attribs + DMABUF_HEIGHT))
+        let modifier = get_u64(attribs + DMABUF_MODIFIER)
+        draws.push(Draw { x: 0.0, y: 0.0, w: width.to_f32(), h: height.to_f32(), alpha: 1.0, round: Round {}, opaque: true })
+        walk(w, get_u64(server + S_SCENE) + SCENE_TREE + TREE_NODE, -w.left.to_f32(), -w.top.to_f32(), Round {}, mut draws)
+        if !all_one_window(draws, width, height) {
+            done = repaint(server, record, vk, target, buffer, scene_output, output, draws, width, height, modifier)
+        }
         for d in draws {
             if d.owned { Wlr.texture_destroy(d.texture) }
-        }
-        if !done { note(server, NOTE_PAINT, 0) }
-        if done {
-            wlroots_pass(renderer, output, buffer, true)
-            let state = alloc(OUTPUT_STATE_SIZE)
-            Wlr.output_state_init(state)
-            Wlr.output_state_set_buffer(state, buffer)
-            done = Wlr.output_commit_state(output, state)
-            Wlr.output_state_finish(state)
-            Libc.free(state)
-            if done {
-                note(server, NOTE_DRAWING, get_u64(attribs + DMABUF_MODIFIER))
-            } else {
-                note(server, NOTE_COMMIT, get_u64(attribs + DMABUF_MODIFIER))
-            }
         }
     }
     Wlr.buffer_unlock(buffer)
@@ -242,6 +355,6 @@ fn commit_output(server: u64, record: u64, scene_output: u64) -> bool needs { Li
     set_u64(get_u64(record + R_DATA) + ST_OURS, if ours { 1u64 } else { 0 })
     if ours { return true }
     // wlroots redraws only what changed, which is wrong after a frame it did not draw.
-    if get_u64(server + S_VK) != 0 { Wlr.damage_ring_add_whole(scene_output + SCENE_OUTPUT_DAMAGE) }
+    if get_u64(server + S_VK) != 0 || get_u64(server + S_GL) != 0 { Wlr.damage_ring_add_whole(scene_output + SCENE_OUTPUT_DAMAGE) }
     Wlr.scene_output_commit(scene_output, 0)
 }

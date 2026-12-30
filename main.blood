@@ -43,11 +43,17 @@ fn run(commands: Vec<str>) -> u8 needs { Li, Libc, Vk, Wl, Wlr, Xk, std.Unsafe, 
     compositor.model.gap = compositor.settings.gap
     compositor.model.ratio = compositor.settings.ratio
     raise_priority(server)
+    set_u64(server + S_FULL, if (std.sys.Env.var_non_empty("ACHERON_DAMAGE") ?? "") == "off" { 1u64 } else { 0 })
+    let late = std.sys.Env.var_non_empty("ACHERON_LATE") ?? ""
+    set_u64(server + S_LATE, if late == "off" { LATE_OFF } else if late == "force" { LATE_FORCE } else { LATE_AUTO })
+    let bench = std.sys.Env.var_non_empty("ACHERON_BENCH") ?? ""
+    if !bench.is_empty() { start_bench(server) }
     if compositor.settings.stats { compositor.set_stats(true) }
     for command in startup {
         spawn(command)
     }
     compositor.run()
+    if !bench.is_empty() { write_bench(server, bench) }
     shut_down(server)
     0
 }

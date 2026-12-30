@@ -89,7 +89,8 @@ fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe,
     } else if tag == T_FRAME {
         on_frame(server, record)
     } else if tag == T_PRESENT {
-        if get_u64(server + S_STATS) != 0 { on_present(record, data) }
+        if get_u64(server + S_STATS) != 0 || get_u64(server + S_BENCH) != 0 { on_present(server, record, data) }
+        pace_present(server, record, data)
     } else if tag == T_TARGET_GONE {
         drop_target(server, record)
     } else if tag == T_KEY {
@@ -222,6 +223,7 @@ fn dispatch(listener: u64, data: u64) needs { Li, Libc, Wl, Wlr, Xk, std.Unsafe,
         retire(record)
     } else if tag == T_DESTROY || tag == T_POPUP_DESTROY || tag == T_LOCK_SURFACE_DESTROY || tag == T_LAYER_DESTROY || tag == T_OUTPUT_DESTROY || tag == T_INPUT_DESTROY {
         if get_u64(server + S_GRAB_RECORD) == record { set_u64(server + S_GRAB_MODE, GRAB_NONE) }
+        if tag == T_OUTPUT_DESTROY { stop_pacing(record) }
         retire(record)
     }
 }

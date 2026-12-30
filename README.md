@@ -24,16 +24,35 @@ OpenGL ES) if Vulkan will not start. Its first lines of output say which it got.
 
 ### Drawing
 
-With Vulkan, acheron draws the screen itself (`render/frame.blood` decides what, `render/paint.blood`
-how), which is what gives windows rounded corners and borders (`corner_radius`, 0 for square).
-`ACHERON_SCENE=wlroots` hands drawing back to wlroots, without the corners.
+acheron draws the screen itself, which is what gives windows rounded corners and borders
+(`corner_radius`, 0 for square). It repaints only what changed, skips what is hidden under
+opaque windows, and hands a fullscreen window's buffer straight to the screen.
 
-This renderer is young:
+On a real screen it draws each frame shortly before the refresh that will show it rather than
+just after the one before, so that what a window draws is seen sooner. It leaves itself more
+time whenever a frame is missed. `ACHERON_LATE=off` draws at once.
 
-- It redraws the whole screen for every frame, and waits on the CPU for the GPU to finish.
-- A fullscreen window is redrawn rather than sent straight to the screen.
+It uses OpenGL ES. `WLR_RENDERER=vulkan` uses Vulkan instead, which takes less memory and, on
+the AMD chip measured, about twice the GPU time. `ACHERON_SCENE=wlroots` hands drawing back to
+wlroots, without the corners, and `ACHERON_DAMAGE=off` repaints everything every frame.
+
 - Screen gamma (night light tools) is not applied.
-- YUV video and rotated screens are drawn by wlroots instead, without rounded corners.
+- Rotated screens are drawn by wlroots instead, and with Vulkan so is YUV video.
+- A change behind a rounded corner of a floating window can leave the corner stale.
+
+`ROADMAP.md` lists what is left.
+
+## Benchmark
+
+`bench/run.py` runs nine scenes (idle, typing, scrolling, video, fullscreen video, moving
+windows, and three where `bench/probe.py` times its own frames and key presses from outside,
+the same way under any compositor) under each configuration and writes a report to `bench/results/`. It needs `foot`,
+`mpv` and `grim`.
+
+Run it from a text console for figures that count; with `--headless` it only compares costs.
+Do not touch the keyboard or touchpad meanwhile, and unplug the charger to include power.
+`--quick` checks that it runs. A new technique gets an environment variable that turns it
+off, and is compared with `--switch NAME=on,off`; several `--switch` give every combination.
 
 ## Configuration
 

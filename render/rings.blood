@@ -1,0 +1,70 @@
+/// Damage for the rounded borders. The scene knows a border as four thin rectangles, but we
+/// paint it as a ring whose arcs reach into the corners, so what moves, recolours or removes a
+/// ring has to have those corners repainted by us.
+namespace acheron
+
+// A screen's rings as last painted: how many, then what each looked like.
+const RINGS_ROWS: u64 = 8
+/// Nine `f32`s: the outer rectangle, the corner radius, the border width and the colour.
+const RING_SIZE: u64 = 40
+const RING_CAPACITY: u64 = 64
+const RINGS_BYTES: u64 = 2568
+
+fn shape_of(d: Draw) -> [f32; 9] {
+    [d.x, d.y, d.w, d.h, d.round.radius, d.border, d.red, d.green, d.blue]
+}
+
+fn same_ring(at: u64, shape: [f32; 9]) -> bool needs { std.Unsafe } {
+    for i in 0..9u64 {
+        if get_f32(at + i * 4) != shape[i] { return false }
+    }
+    true
+}
+
+/// Marks the four corners of a ring as out of date.
+fn damage_corners(server: u64, damage: u64, x: f32, y: f32, w: f32, h: f32, radius: f32, border: f32) needs { Wlr, std.Unsafe } {
+    // Square corners reach no further than the rectangles.
+    if radius <= 0.0 { return }
+    let side = radius.to_i32() + border.to_i32() + 2
+    let (left, top) = (x.to_i32() - 1, y.to_i32() - 1)
+    let (right, bottom) = ((x + w).to_i32() + 1 - side, (y + h).to_i32() + 1 - side)
+    let box = server + S_BOX
+    for (at_x, at_y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        set_i32(box, at_x)
+        set_i32(box + 4, at_y)
+        set_i32(box + 8, side)
+        set_i32(box + 12, side)
+        Wlr.damage_ring_add_box(damage, box)
+    }
+}
+
+/// Damages what differs between the rings in `draws` and those at `rings`, then remembers the
+/// new ones.
+fn track_rings(server: u64, rings: u64, damage: u64, draws: Vec<Draw>) needs { Wlr, std.Unsafe } {
+    let before = get_u64(rings)
+    let shapes: Vec<[f32; 9]> = []
+    for d in draws {
+        if d.ring && shapes.len() < RING_CAPACITY { shapes.push(shape_of(d)) }
+    }
+    for i in 0..before {
+        let at = rings + RINGS_ROWS + i * RING_SIZE
+        let kept = false
+        for shape in shapes {
+            if same_ring(at, shape) { kept = true }
+        }
+        if !kept { damage_corners(server, damage, get_f32(at), get_f32(at + 4), get_f32(at + 8), get_f32(at + 12), get_f32(at + 16), get_f32(at + 20)) }
+    }
+    for shape in shapes {
+        let known = false
+        for i in 0..before {
+            if same_ring(rings + RINGS_ROWS + i * RING_SIZE, shape) { known = true }
+        }
+        if !known { damage_corners(server, damage, shape[0], shape[1], shape[2], shape[3], shape[4], shape[5]) }
+    }
+    for i in 0..shapes.len() {
+        for j in 0..9u64 {
+            set_f32(rings + RINGS_ROWS + i * RING_SIZE + j * 4, shapes[i][j])
+        }
+    }
+    set_u64(rings, shapes.len())
+}

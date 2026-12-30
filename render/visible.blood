@@ -1,0 +1,113 @@
+/// What of each shape can be seen in the parts being repainted: from the top down, each takes
+/// what is left of them, and what it hides completely is taken away from those below. Drawing
+/// the pieces bottom up then touches no hidden pixel.
+namespace acheron
+
+/// Part of one shape to draw.
+@derive(Copy)
+pub struct Piece {
+    draw: u64 = 0
+    area: Area
+    /// What is below shows through, so it has to be mixed in.
+    blend: bool = false
+}
+
+// The scratch regions, one `pixman_region32_t` each, in the block at `V_REGION`.
+const REGION_STALE: u64 = 0
+const REGION_LEFT: u64 = 24
+const REGION_SEEN: u64 = 48
+const REGION_SOLID: u64 = 72
+const REGION_HIDDEN: u64 = 96
+const REGIONS_SIZE: u64 = 120
+
+fn new_regions() -> u64 needs { Libc, Wlr } {
+    let regions = alloc(REGIONS_SIZE)
+    for at in [REGION_STALE, REGION_LEFT, REGION_SEEN, REGION_SOLID, REGION_HIDDEN] {
+        Wlr.region_init(regions + at)
+    }
+    regions
+}
+
+/// The nearest whole pixel at or below `v`, and at or above it.
+fn pixel_floor(v: f32) -> i32 {
+    let t = v.to_i32()
+    if t.to_f32() > v { t - 1 } else { t }
+}
+
+fn pixel_ceil(v: f32) -> i32 {
+    let t = v.to_i32()
+    if t.to_f32() < v { t + 1 } else { t }
+}
+
+/// Adds to `to` what of `from` lies in the whole pixels inside the given rectangle.
+fn keep_inside(to: u64, from: u64, x: f32, y: f32, w: f32, h: f32, scratch: u64) needs { Wlr } {
+    let (x1, y1) = (pixel_ceil(x), pixel_ceil(y))
+    let (x2, y2) = (pixel_floor(x + w), pixel_floor(y + h))
+    if x2 <= x1 || y2 <= y1 { return }
+    let _ = Wlr.region_clip(scratch, from, x1, y1, (x2 - x1).to_u32(), (y2 - y1).to_u32())
+    let _ = Wlr.region_union(to, to, scratch)
+}
+
+/// Puts into `solid` what of `seen` this shape fills completely, so that nothing shows there
+/// from below. A rounded shape fills all but its corners.
+fn solid_part(solid: u64, seen: u64, d: Draw, scratch: u64) needs { Wlr, std.Unsafe } {
+    Wlr.region_clear(solid)
+    if !d.opaque || d.ring || d.opacity < 1.0 { return }
+    let r = d.round
+    if r.surface == 0 || r.radius <= 0.0 {
+        keep_inside(solid, seen, d.x, d.y, d.w, d.h, scratch)
+        return
+    }
+    // Where the shape and the rounded rectangle meet, without the corners' squares.
+    for (x, y, w, h) in [(r.x + r.radius, r.y, r.w - 2.0 * r.radius, r.h), (r.x, r.y + r.radius, r.w, r.h - 2.0 * r.radius)] {
+        let left = if x > d.x { x } else { d.x }
+        let top = if y > d.y { y } else { d.y }
+        let right = if x + w < d.x + d.w { x + w } else { d.x + d.w }
+        let bottom = if y + h < d.y + d.h { y + h } else { d.y + d.h }
+        keep_inside(solid, seen, left, top, right - left, bottom - top, scratch)
+    }
+}
+
+fn add_pieces(server: u64, from: u64, draw: u64, blend: bool, mut pieces: Vec<Piece>) needs { Wlr, std.Unsafe } {
+    let count = server + S_SCRATCH
+    let boxes = Wlr.region_rects(from, count)
+    for i in 0..get_i32(count).to_u32().to_u64() {
+        let at = boxes + i * 16
+        pieces.push(Piece { draw, area: Area { x1: get_i32(at), y1: get_i32(at + 4), x2: get_i32(at + 8), y2: get_i32(at + 12) }, blend })
+    }
+}
+
+/// The pieces to draw to repaint the region at `REGION_STALE`, topmost first.
+fn visible_pieces(server: u64, regions: u64, draws: Vec<Draw>) -> Vec<Piece> needs { Wlr, std.Unsafe } {
+    let left = regions + REGION_LEFT
+    let seen = regions + REGION_SEEN
+    let solid = regions + REGION_SOLID
+    let hidden = regions + REGION_HIDDEN
+    let _ = Wlr.region_copy(left, regions + REGION_STALE)
+    let pieces: Vec<Piece> = []
+    let i = draws.len()
+    while i > 0 && Wlr.region_not_empty(left) != 0 {
+        i -= 1
+        let d = draws[i]
+        let (x1, y1) = (pixel_floor(d.x), pixel_floor(d.y))
+        let (x2, y2) = (pixel_ceil(d.x + d.w), pixel_ceil(d.y + d.h))
+        if x2 <= x1 || y2 <= y1 { continue }
+        let _ = Wlr.region_clip(seen, left, x1, y1, (x2 - x1).to_u32(), (y2 - y1).to_u32())
+        if Wlr.region_not_empty(seen) == 0 { continue }
+        solid_part(solid, seen, d, hidden)
+        add_pieces(server, solid, i, false, mut pieces)
+        let _ = Wlr.region_subtract(left, left, solid)
+        let _ = Wlr.region_subtract(seen, seen, solid)
+        add_pieces(server, seen, i, true, mut pieces)
+    }
+    pieces
+}
+
+/// Whether anything about to be repainted shows an image wlroots uploads, rather than a buffer
+/// the client made on the GPU.
+fn uploads_needed(draws: Vec<Draw>, pieces: Vec<Piece>) -> bool {
+    for p in pieces {
+        if draws[p.draw].texture != 0 && !draws[p.draw].foreign { return true }
+    }
+    false
+}

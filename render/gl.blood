@@ -1,0 +1,175 @@
+/// Drawing the pieces with OpenGL ES, on wlroots' context. This driver does the same work for
+/// less than its Vulkan one, uploads window images itself, and needs no waiting for the GPU:
+/// each buffer carries its own fences.
+namespace acheron
+
+// The renderer's own block: byte offsets.
+const G_DISPLAY: u64 = 0
+const G_CONTEXT: u64 = 8
+/// Two programs, each followed by where its `shape` uniform is: for ordinary images and solid
+/// shapes, and for images only the driver knows the layout of (video, often).
+const G_PROGRAMS: u64 = 16
+const G_PROGRAM_SIZE: u64 = 16
+/// The six vectors of the shape being drawn.
+const G_SHAPE: u64 = 48
+/// The corners of the triangles being collected, two for each piece, in buffer pixels.
+const G_VERTICES: u64 = 144
+const G_SIZE: u64 = 152
+/// Pieces drawn by one call at most.
+const BATCH: u64 = 256
+const PIECE_BYTES: u64 = 48
+
+const PROGRAM_PLAIN: u64 = 0
+const PROGRAM_EXTERNAL: u64 = 1
+
+const GL_FRAMEBUFFER: u32 = 0x8D40
+const GL_ARRAY_BUFFER: u32 = 0x8892
+const GL_BLEND: u32 = 0x0BE2
+const GL_TEXTURE_2D: u32 = 0x0DE1
+const GL_TEXTURE0: u32 = 0x84C0
+const GL_TRIANGLES: u32 = 4
+const GL_FLOAT: u32 = 0x1406
+const GL_VERTEX_SHADER: u32 = 0x8B31
+const GL_FRAGMENT_SHADER: u32 = 0x8B30
+const GL_LINK_STATUS: u32 = 0x8B82
+const GL_MAG_FILTER: u32 = 0x2800
+const GL_MIN_FILTER: u32 = 0x2801
+const GL_WRAP_S: u32 = 0x2802
+const GL_WRAP_T: u32 = 0x2803
+const GL_LINEAR: i32 = 0x2601
+const GL_CLAMP: i32 = 0x812F
+
+fn gl_shader(server: u64, kind: u32, source: str) -> u32 needs { Libc, Wlr, std.Unsafe } {
+    let shader = Wlr.gl_create_shader(kind)
+    let text = c_string(source)
+    let list = server + S_SCRATCH
+    set_u64(list, text)
+    Wlr.gl_shader_source(shader, 1, list, 0)
+    Wlr.gl_compile_shader(shader)
+    Libc.free(text)
+    shader
+}
+
+/// Builds the program at `slot`, `header` choosing what the fragment shader draws.
+fn gl_program(server: u64, gl: u64, slot: u64, vertex: u32, header: str) -> bool needs { Libc, Wlr, std.Unsafe } {
+    let fragment = gl_shader(server, GL_FRAGMENT_SHADER, "$header$GL_SOURCE_FRAG")
+    let program = Wlr.gl_create_program()
+    Wlr.gl_attach_shader(program, vertex)
+    Wlr.gl_attach_shader(program, fragment)
+    let position = c_string("position")
+    Wlr.gl_bind_attrib_location(program, 0, position)
+    Libc.free(position)
+    Wlr.gl_link_program(program)
+    let status = server + S_SCRATCH
+    set_i32(status, 0)
+    Wlr.gl_get_program(program, GL_LINK_STATUS, status)
+    let name = c_string("shape")
+    let at = gl + G_PROGRAMS + slot * G_PROGRAM_SIZE
+    set_u32(at, program)
+    set_i32(at + 8, Wlr.gl_uniform_location(program, name))
+    Libc.free(name)
+    get_i32(status) != 0
+}
+
+/// The renderer's block, or zero if it cannot be set up.
+fn gl_init(server: u64, renderer: u64) -> u64 needs { Libc, Wlr, std.Unsafe } {
+    if !Wlr.renderer_is_gles2(renderer) { return 0 }
+    let gl = alloc(G_SIZE)
+    let egl = Wlr.gles2_egl(renderer)
+    set_u64(gl + G_DISPLAY, Wlr.egl_display(egl))
+    set_u64(gl + G_CONTEXT, Wlr.egl_context(egl))
+    set_u64(gl + G_VERTICES, alloc(BATCH * PIECE_BYTES))
+    if Wlr.egl_make_current(get_u64(gl + G_DISPLAY), 0, 0, get_u64(gl + G_CONTEXT)) == 0 { return 0 }
+    let vertex = gl_shader(server, GL_VERTEX_SHADER, GL_SOURCE_VERT)
+    let fine = gl_program(server, gl, PROGRAM_PLAIN, vertex, "")
+    // Without this one only the images that need it go to wlroots.
+    if !gl_program(server, gl, PROGRAM_EXTERNAL, vertex, "#extension GL_OES_EGL_image_external : require\n#define EXTERNAL\n") {
+        set_u32(gl + G_PROGRAMS + PROGRAM_EXTERNAL * G_PROGRAM_SIZE, 0)
+    }
+    let _ = Wlr.egl_make_current(get_u64(gl + G_DISPLAY), 0, 0, 0)
+    if fine { gl } else { 0 }
+}
+
+/// The two triangles of one piece.
+fn add_triangles(at: u64, a: Area) needs { std.Unsafe } {
+    let (x1, y1, x2, y2) = (a.x1.to_f32(), a.y1.to_f32(), a.x2.to_f32(), a.y2.to_f32())
+    let corners = [x1, y1, x2, y1, x1, y2, x1, y2, x2, y1, x2, y2]
+    for i in 0..corners.len() {
+        set_f32(at + i * 4, corners[i])
+    }
+}
+
+/// Draws the pieces into `buffer`. False if something in them cannot be drawn.
+fn gl_paint(server: u64, gl: u64, framebuffer: u32, draws: Vec<Draw>, pieces: Vec<Piece>, width: i32, height: i32) -> bool needs { Libc, Wlr, std.Unsafe } {
+    if framebuffer == 0 || Wlr.egl_make_current(get_u64(gl + G_DISPLAY), 0, 0, get_u64(gl + G_CONTEXT)) == 0 { return false }
+    Wlr.gl_bind_framebuffer(GL_FRAMEBUFFER, framebuffer)
+    Wlr.gl_viewport(0, 0, width, height)
+    Wlr.gl_disable(0x0C11)
+    // Colours are premultiplied: GL_ONE, GL_ONE_MINUS_SRC_ALPHA.
+    Wlr.gl_blend_func(1, 0x0303)
+    Wlr.gl_bind_buffer(GL_ARRAY_BUFFER, 0)
+    Wlr.gl_active_texture(GL_TEXTURE0)
+    Wlr.gl_enable_attrib(0)
+    let vertices = get_u64(gl + G_VERTICES)
+    Wlr.gl_attrib_pointer(0, 2, GL_FLOAT, 0, 0, vertices)
+
+    let attribs = server + S_ATTRIBS
+    let shape = gl + G_SHAPE
+    let using = PROGRAM_EXTERNAL + 1
+    let blending = false
+    Wlr.gl_disable(GL_BLEND)
+    let fine = true
+    // The pieces come topmost first, and are drawn the other way round.
+    let n = pieces.len()
+    while n > 0 {
+        n -= 1
+        let piece = pieces[n]
+        let d = draws[piece.draw]
+        // A solid shape samples nothing, so whichever program is in use will do.
+        let program = if using > PROGRAM_EXTERNAL { PROGRAM_PLAIN } else { using }
+        if d.texture != 0 {
+            Wlr.gles2_texture_attribs(d.texture, attribs)
+            let target = get_u32(attribs)
+            program = if target == GL_TEXTURE_2D { PROGRAM_PLAIN } else { PROGRAM_EXTERNAL }
+            Wlr.gl_bind_texture(target, get_u32(attribs + 4))
+            Wlr.gl_tex_parameter(target, GL_MIN_FILTER, GL_LINEAR)
+            Wlr.gl_tex_parameter(target, GL_MAG_FILTER, GL_LINEAR)
+            Wlr.gl_tex_parameter(target, GL_WRAP_S, GL_CLAMP)
+            Wlr.gl_tex_parameter(target, GL_WRAP_T, GL_CLAMP)
+        }
+        let at = gl + G_PROGRAMS + program * G_PROGRAM_SIZE
+        if get_u32(at) == 0 {
+            fine = false
+            break
+        }
+        if program != using {
+            Wlr.gl_use_program(get_u32(at))
+            using = program
+        }
+        if piece.blend != blending {
+            if piece.blend { Wlr.gl_enable(GL_BLEND) } else { Wlr.gl_disable(GL_BLEND) }
+            blending = piece.blend
+        }
+        let values = [d.x, d.y, d.w, d.h, d.u0, d.v0, d.u1, d.v1, d.red, d.green, d.blue, d.alpha, d.round.x, d.round.y, d.round.w, d.round.h, width.to_f32(), height.to_f32(), d.round.radius, d.border, d.opacity, if d.ring { 1.0f32 } else { 0.0 }, if d.opaque { 1.0f32 } else { 0.0 }, if d.texture != 0 { 1.0f32 } else { 0.0 }]
+        for i in 0..values.len() {
+            set_f32(shape + i * 4, values[i])
+        }
+        Wlr.gl_uniform4fv(get_i32(at + 8), 6, shape)
+        // The pieces of one shape that are drawn alike go in one call.
+        add_triangles(vertices, piece.area)
+        let count = 1u64
+        while n > 0 && count < BATCH && pieces[n - 1].draw == piece.draw && pieces[n - 1].blend == piece.blend {
+            n -= 1
+            add_triangles(vertices + count * PIECE_BYTES, pieces[n].area)
+            count += 1
+        }
+        Wlr.gl_draw_arrays(GL_TRIANGLES, 0, count.to_u32().to_i32() * 6)
+    }
+
+    Wlr.gl_disable(GL_BLEND)
+    // Hands the work to the GPU; whoever shows the buffer waits for it there. wlroots binds
+    // what it draws into itself, so ours may stay bound.
+    Wlr.gl_flush()
+    let _ = Wlr.egl_make_current(get_u64(gl + G_DISPLAY), 0, 0, 0)
+    fine
+}
